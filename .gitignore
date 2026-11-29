@@ -1,0 +1,25 @@
+# Dữ liệu EEG & Model nặng (bắt buộc lưu trên Google Drive, KHÔNG push lên GitHub)
+neuroai_cache/
+clean_data_npy/
+raw_uV_npy/
+/data/
+checkpoints/
+*.vhdr
+*.eeg
+*.vmrk
+*.zarr/
+*.npy
+*.npz
+*.zip
+*.pt
+*.pth
+*.pkl
+
+# Môi trường ảo & file rác
+.venv/
+venv/
+__pycache__/
+*.pyc
+.vscode/
+.ipynb_checkpoints/
+.DS_Store
