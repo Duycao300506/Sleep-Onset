@@ -1,7 +1,22 @@
 # TV4: Huấn luyện Ridge & LightGBM trên 5-fold GroupKFold
+"""
+T10 — Huấn luyện Ridge & LightGBM trên 5-fold GroupKFold và tập test chính thức.
+Đọc bảng đặc trưng từ T9, tối ưu trực tiếp W-bMAE (trọng số 10/5/3/1 theo từng buổi ngủ),
+xuất bảng tổng kết gộp với T8, file chi tiết 5 fold, file dự đoán OOF và biểu đồ đặc trưng.
+
+Cách chạy:
+    python -m src.baseline.t10_ridge_gbm --features_file data_cache/eeg_features.csv.gz --out_dir reports
+"""
+
 import argparse
+import sys
 import time
 from pathlib import Path
+
+# Đảm bảo import được configs.py kể cả khi bấm nút Play (▶) trong VS Code
+ROOT_DIR = Path(__file__).resolve().parents[2]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 import matplotlib
 matplotlib.use("Agg")
@@ -19,15 +34,34 @@ from configs import Config
 from src.baseline.t8_dummy import df_to_recording_dicts
 from src.eval.wbmae import compute_dataset_wbmae, compute_full_scores
 
+try:
+    from src.eval.cv import get_folds as get_cv_splits
+except ImportError:
+    get_cv_splits = None
+
+
+def iter_folds(df: pd.DataFrame):
+    """Ưu tiên dùng hàm chia fold chuẩn trong src/eval/cv.py, fallback sang GroupKFold."""
+    if get_cv_splits is not None:
+        try:
+            return get_cv_splits(df, groups=df["participant_id"], n_splits=Config.N_FOLDS)
+        except TypeError:
+            pass
+    gkf = GroupKFold(n_splits=Config.N_FOLDS)
+    return gkf.split(df, df["y"], groups=df["participant_id"])
+
 
 def compute_wbmae_sample_weights(df: pd.DataFrame) -> np.ndarray:
     """
-    Tạo trọng số mẫu bám sát công thức W-bMAE (10/5/3/1) để khi học,
-    mô hình tập trung đoán chính xác giai đoạn sát lúc ngủ [0, 40s).
+    Tạo trọng số mẫu bám sát công thức W-bMAE (10/5/3/1) theo từng buổi ngủ.
+    An toàn với mọi chỉ số dòng (index) của DataFrame đầu vào.
     """
-    weights = np.ones(len(df), dtype=np.float64)
-    for _, idx in df.groupby("recording_id", sort=False).groups.items():
-        y_rec = df.loc[idx, "y"].to_numpy(dtype=np.float64)
+    df_reset = df.reset_index(drop=True)
+    weights = np.ones(len(df_reset), dtype=np.float64)
+
+    for _, idx in df_reset.groupby("recording_id", sort=False).groups.items():
+        pos = np.asarray(idx, dtype=np.int64)
+        y_rec = df_reset.loc[pos, "y"].to_numpy(dtype=np.float64)
         w_rec = np.zeros(len(y_rec), dtype=np.float64)
 
         non_empty_w_sum = 0.0
@@ -38,18 +72,19 @@ def compute_wbmae_sample_weights(df: pd.DataFrame) -> np.ndarray:
                 if i == len(Config.BINS) - 1
                 else (y_rec >= lo) & (y_rec < hi)
             )
-            bin_masks.append((mask, w_bin))
+            bin_masks.append((mask, float(w_bin)))
             if np.any(mask):
-                non_empty_w_sum += w_bin
+                non_empty_w_sum += float(w_bin)
 
         if non_empty_w_sum > 0:
             for mask, w_bin in bin_masks:
                 cnt = int(np.sum(mask))
                 if cnt > 0:
                     w_rec[mask] = w_bin / (cnt * non_empty_w_sum)
-        weights[idx] = w_rec
+        weights[pos] = w_rec
 
-    return weights / np.mean(weights)
+    mean_w = float(np.mean(weights))
+    return weights / mean_w if mean_w > 0 else weights
 
 
 def causal_smooth(df: pd.DataFrame, raw_preds: np.ndarray, span: int = 6) -> np.ndarray:
@@ -75,7 +110,7 @@ def build_ridge():
 
 def build_lgbm(seed: int):
     return lgb.LGBMRegressor(
-        objective="regression_l1",  # Tối ưu sai số tuyệt đối (L1) khớp với MAE
+        objective="regression_l1",  # Tối ưu sai số tuyệt đối (L1) khớp với W-bMAE
         n_estimators=250,
         learning_rate=0.04,
         num_leaves=15,
@@ -95,15 +130,18 @@ def build_lgbm(seed: int):
 def run_t10(features_file: Path, out_dir: Path, smooth_span: int = 6):
     out_dir.mkdir(parents=True, exist_ok=True)
     df = pd.read_csv(features_file)
+    df.replace([np.inf, -np.inf], np.nan, inplace=True)
 
     meta_cols = {"participant_id", "recording_id", "split", "n2_onset", "y"}
-    all_feat_cols = [c for c in df.columns if c not in meta_cols]
+    all_feat_cols = [
+        c for c in df.columns
+        if c not in meta_cols and pd.api.types.is_numeric_dtype(df[c])
+    ]
     eeg_only_cols = [c for c in all_feat_cols if c != "elapsed_time"]
 
     train_df = df[df["split"] == "train"].reset_index(drop=True)
     test_df = df[df["split"] == "test"].reset_index(drop=True)
 
-    gkf = GroupKFold(n_splits=Config.N_FOLDS)
     experiments = [
         ("Ridge_EEG_only", "ridge", eeg_only_cols, "{'name': 'WeightedL2'}"),
         ("Ridge_EEG_plus_elapsed", "ridge", all_feat_cols, "{'name': 'WeightedL2'}"),
@@ -112,38 +150,63 @@ def run_t10(features_file: Path, out_dir: Path, smooth_span: int = 6):
     ]
 
     score_rows = []
-    final_lgbm_model = None
+    fold_rows = []
+    oof_table = train_df[["participant_id", "recording_id", "elapsed_time", "y"]].copy()
+    cv_lgbm_importances = []
 
     for variant, model_type, cols, loss_name in experiments:
-        print(f"Đang chạy 5-fold CV cho {variant} ({len(cols)} đặc trưng)...")
+        print(f"Đang chạy {Config.N_FOLDS}-fold CV cho {variant} ({len(cols)} đặc trưng)...")
         t0 = time.perf_counter()
         oof_true, oof_pred = {}, {}
+        oof_vec = np.zeros(len(train_df), dtype=np.float64)
         fold_wbmaes = []
 
-        for fold, (tr_idx, va_idx) in enumerate(
-            gkf.split(train_df, train_df["y"], groups=train_df["participant_id"]), 1
-        ):
+        for fold, (tr_idx, va_idx) in enumerate(iter_folds(train_df), start=1):
             tr = train_df.iloc[tr_idx].reset_index(drop=True)
             va = train_df.iloc[va_idx].reset_index(drop=True)
             w_tr = compute_wbmae_sample_weights(tr)
 
+            t_fold = time.perf_counter()
             if model_type == "ridge":
                 model = build_ridge()
                 model.fit(tr[cols], tr["y"], reg__sample_weight=w_tr)
             else:
                 model = build_lgbm(seed=Config.SEED + fold)
                 model.fit(tr[cols], tr["y"], sample_weight=w_tr)
+                if variant == "LightGBM_EEG_plus_elapsed":
+                    cv_lgbm_importances.append(model.feature_importances_)
+            fold_fit_s = time.perf_counter() - t_fold
 
             raw_pred = model.predict(va[cols])
             va["y_pred"] = causal_smooth(va, raw_pred, span=smooth_span)
+            oof_vec[va_idx] = va["y_pred"].to_numpy(dtype=np.float64)
 
             yt_fold, yp_fold = df_to_recording_dicts(va, "y_pred")
             fold_score, _ = compute_dataset_wbmae(yt_fold, yp_fold)
             fold_wbmaes.append(fold_score)
+
+            # Lưu chi tiết điểm của từng fold
+            n_params = len(cols) + 1 if model_type == "ridge" else 250 * 15
+            fold_detail = compute_full_scores(
+                yt_fold,
+                yp_fold,
+                brain_model_name=f"baseline_{model_type}",
+                model_variant=variant,
+                loss_name=loss_name,
+                n_total_params=n_params,
+                n_trainable_params=n_params,
+                training_time_s=fold_fit_s,
+                seed=Config.SEED + fold,
+                eval_mode="5fold_group_cv_unseen",
+            )
+            fold_detail["fold"] = fold
+            fold_rows.append(fold_detail)
+
             oof_true.update(yt_fold)
             oof_pred.update(yp_fold)
 
-        elapsed_sec = time.perf_counter() - t0
+        oof_table[f"pred_{variant}"] = oof_vec
+        elapsed_cv_sec = time.perf_counter() - t0
         n_params = len(cols) + 1 if model_type == "ridge" else 250 * 15
 
         row_unseen = compute_full_scores(
@@ -154,25 +217,27 @@ def run_t10(features_file: Path, out_dir: Path, smooth_span: int = 6):
             loss_name=loss_name,
             n_total_params=n_params,
             n_trainable_params=n_params,
-            training_time_s=elapsed_sec,
+            training_time_s=elapsed_cv_sec,
             seed=Config.SEED,
             eval_mode="5fold_group_cv_unseen",
         )
         row_unseen["fold_wbmae_mean"] = float(np.mean(fold_wbmaes))
-        row_unseen["fold_wbmae_std"] = float(np.std(fold_wbmaes))
+        row_unseen["fold_wbmae_std"] = (
+            float(np.std(fold_wbmaes, ddof=1)) if len(fold_wbmaes) > 1 else 0.0
+        )
         score_rows.append(row_unseen)
 
-        # Huấn luyện trên toàn bộ 500 buổi train và kiểm tra trên 40 buổi test (Seen)
+        # Huấn luyện trên toàn bộ tập train và kiểm tra trên tập test chính thức (Seen)
         if len(test_df) > 0:
             w_full = compute_wbmae_sample_weights(train_df)
+            t_full = time.perf_counter()
             if model_type == "ridge":
                 model_full = build_ridge()
                 model_full.fit(train_df[cols], train_df["y"], reg__sample_weight=w_full)
             else:
                 model_full = build_lgbm(seed=Config.SEED)
                 model_full.fit(train_df[cols], train_df["y"], sample_weight=w_full)
-                if variant == "LightGBM_EEG_plus_elapsed":
-                    final_lgbm_model = model_full
+            full_fit_sec = time.perf_counter() - t_full
 
             test_eval = test_df.copy()
             test_eval["y_pred"] = causal_smooth(
@@ -187,7 +252,7 @@ def run_t10(features_file: Path, out_dir: Path, smooth_span: int = 6):
                 loss_name=loss_name,
                 n_total_params=n_params,
                 n_trainable_params=n_params,
-                training_time_s=elapsed_sec,
+                training_time_s=full_fit_sec,
                 seed=Config.SEED,
                 eval_mode="official_test_seen",
             )
@@ -196,10 +261,17 @@ def run_t10(features_file: Path, out_dir: Path, smooth_span: int = 6):
             score_rows.append(row_seen)
 
     res_t10 = pd.DataFrame(score_rows)
-    out_csv = out_dir / "t10_ridge_gbm_scores.csv"
-    res_t10.to_csv(out_csv, index=False)
+    folds_df = pd.DataFrame(fold_rows)
 
-    # Gộp chung với bảng T8 (nếu đã chạy T8) để xuất 1 bảng tổng kết đẹp cho nhóm
+    out_csv = out_dir / "t10_ridge_gbm_scores.csv"
+    folds_csv = out_dir / "t10_ridge_gbm_folds.csv"
+    oof_csv = out_dir / "t10_oof_predictions.csv"
+
+    res_t10.to_csv(out_csv, index=False)
+    folds_df.to_csv(folds_csv, index=False)
+    oof_table.to_csv(oof_csv, index=False)
+
+    # Gộp chung với bảng T8 (nếu đã chạy T8 trong cùng out_dir)
     t8_csv = out_dir / "t8_dummy_scores.csv"
     if t8_csv.exists():
         combined = pd.concat([pd.read_csv(t8_csv), res_t10], ignore_index=True)
@@ -223,29 +295,42 @@ def run_t10(features_file: Path, out_dir: Path, smooth_span: int = 6):
         .round(3)
         .to_string(index=False)
     )
-    print("\n--- Chế độ người quen (40 buổi test) ---")
-    print(
-        combined[combined["eval_mode"] == "official_test_seen"][cols_show]
-        .sort_values("test/wbmae")
-        .round(3)
-        .to_string(index=False)
-    )
-    print(f"\nĐã lưu bảng điểm tại: {out_dir}")
+    if (combined["eval_mode"] == "official_test_seen").any():
+        print("\n--- Chế độ người quen (40 buổi test) ---")
+        print(
+            combined[combined["eval_mode"] == "official_test_seen"][cols_show]
+            .sort_values("test/wbmae")
+            .round(3)
+            .to_string(index=False)
+        )
 
-    # Vẽ biểu đồ Top 15 đặc trưng quan trọng nhất của LightGBM
-    if final_lgbm_model is not None:
-        imp = pd.Series(final_lgbm_model.feature_importances_, index=all_feat_cols)
-        top15 = imp.nlargest(15).sort_values()
+    print(f"\n-> Bảng tổng hợp T10       : {out_csv}")
+    print(f"-> Chi tiết 5 fold T10     : {folds_csv}")
+    print(f"-> Dự đoán OOF (vẽ biểu đồ): {oof_csv}")
 
-        plt.figure(figsize=(8, 5))
-        top15.plot(kind="barh")
-        plt.title("Top 15 đặc trưng quan trọng nhất (LightGBM - W-bMAE)")
-        plt.xlabel("Mức độ quan trọng (Split count)")
+    # Lưu CSV & vẽ biểu đồ Top 15 đặc trưng quan trọng nhất (trung bình qua 5 fold CV)
+    if cv_lgbm_importances:
+        mean_imp = np.mean(cv_lgbm_importances, axis=0)
+        std_imp = np.std(cv_lgbm_importances, axis=0, ddof=1) if len(cv_lgbm_importances) > 1 else np.zeros_like(mean_imp)
+        imp_df = pd.DataFrame({
+            "feature": all_feat_cols,
+            "importance_mean": mean_imp,
+            "importance_std": std_imp,
+        }).sort_values("importance_mean", ascending=False)
+        imp_csv = out_dir / "t10_feature_importance.csv"
+        imp_df.to_csv(imp_csv, index=False)
+
+        top15 = imp_df.head(15).iloc[::-1]
+        plt.figure(figsize=(9, 5.5))
+        plt.barh(top15["feature"], top15["importance_mean"], xerr=top15["importance_std"], capsize=3)
+        plt.title("Top 15 đặc trưng quan trọng nhất (LightGBM - W-bMAE, Mean ± Std 5-Fold)")
+        plt.xlabel("Mức độ quan trọng trung bình (Split count)")
         plt.tight_layout()
         fig_path = out_dir / "t10_feature_importance.png"
         plt.savefig(fig_path, dpi=150)
         plt.close()
-        print(f"Đã lưu biểu đồ đặc trưng tại: {fig_path}")
+        print(f"-> Bảng độ quan trọng      : {imp_csv}")
+        print(f"-> Biểu đồ đặc trưng       : {fig_path}")
 
 
 if __name__ == "__main__":
