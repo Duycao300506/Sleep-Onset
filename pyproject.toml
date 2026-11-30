@@ -1,0 +1,20 @@
+[project]
+name = "sleep-onset"
+version = "0.1.0"
+requires-python = ">=3.10"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = [".venv", "notebooks"]
+
+[tool.ruff.lint]
+# E/F: lỗi cơ bản, I: sắp xếp import, B: bug thường gặp, NPY: lỗi numpy
+select = ["E", "F", "I", "B", "NPY"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+pythonpath = ["."]
+addopts = "-q"
