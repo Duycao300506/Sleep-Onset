@@ -148,3 +148,34 @@ Giao diện Dataset thống nhất: `(rec_id, participant_id, X[W,4,640], y[W])`
 4. Chia train/val theo cửa sổ hoặc theo bản ghi khi muốn đo nhóm unseen. Phải chia theo `participant_id`.
 5. Dùng độ dài bản ghi hoặc khoảng cách tới cuối bản ghi làm feature.
 6. Bộ lọc lúc train khác bộ lọc trong `submission.py`. Hãy đặt chung một hàm và test cho nó.
+
+## 6. Cách dùng code Phần 1 (`src/data/`)
+
+```powershell
+python -m src.data.export --jobs 12     # khoảng 10 s, tạo Config.PROCESSED_DIR (~400 MB)
+```
+
+Đầu ra gồm `labels.csv` (có cột `fold`, `frac_bad`), `windows/{rec_id}.npz` (các khoá `X` float16 µV đã lọc và kẹp, `y`, `onset_s`, `bad`, `n_bad`, `bad_ch`, `scale_uv`), `qc_summary.csv` và `meta.json`.
+
+```python
+from torch.utils.data import DataLoader
+from src.data.dataset import SleepSequenceDataset, WindowStore, collate_sequences, load_labels
+from src.data.folds import split_fold
+
+lab = load_labels(); tr, va = split_fold(lab, fold=0)
+store = WindowStore(rec_ids=lab.rec_id)                      # nạp RAM 1 lần (~0.4 s)
+ds_tr = SleepSequenceDataset(rec_ids=tr.rec_id, train=True, store=store)   # cắt đầu ngẫu nhiên
+ds_va = SleepSequenceDataset(rec_ids=va.rec_id, train=False, store=store)  # nguyên chuỗi
+dl = DataLoader(ds_tr, batch_size=8, shuffle=True, collate_fn=collate_sequences)
+for b in dl:                                   # x (B, L, 4, 640), y/w/elapsed/bad/mask (B, L)
+    pred = model(b["x"].cuda())
+    loss = (b["w"].cuda() * (pred - b["y"].cuda()).abs()).sum() / len(pred)  # = W-bMAE
+```
+
+Lúc suy luận (trong `submission.py`), dùng `dsp.StreamingPreprocessor`: `reset()` trong `reset_state()`, sau đó gọi `x, qc = pre(raw_window)` cho từng cửa sổ. Kết quả trùng với dữ liệu train (đã có test kiểm chứng).
+
+**Kết quả trên dataset thật:**
+- 80 975 cửa sổ. Số cửa sổ theo bin [0,40) / [40,90) / [90,300) / [300,600]: 4 320 / 5 394 / 22 092 / 49 169.
+- 20.7% cửa sổ bị đánh dấu xấu, chủ yếu do biên độ lớn (>500 µV) hoặc peak-to-peak lớn (>1000 µV). TP9/TP10 hỏng nhiều gấp khoảng 1.7 lần AF7/AF8.
+- Tỉ lệ cửa sổ xấu theo bin: 29% (300–600 s), 10% (90–300 s), 3% (40–90 s), 3% (0–40 s). Càng gần N2 người càng ít cử động, nên **cờ QC là feature có ích**, không chỉ để làm sạch.
+- 5 fold có 107–109 bản ghi mỗi fold, trung vị `n2_onset` 675–720 s.

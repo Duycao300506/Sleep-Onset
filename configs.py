@@ -29,6 +29,11 @@ class Config:
         "SLEEP_DATA_DIR", r"C:\Users\Admin\Documents\GitHub\Interaxon2026Muse\download"
     )
 
+    # Dữ liệu đã xử lý (labels.csv, windows/*.npz) do src.data.export tạo ra.
+    PROCESSED_DIR = os.environ.get(
+        "SLEEP_PROCESSED_DIR", os.path.join(os.path.dirname(LOCAL_DATA_DIR), "processed")
+    )
+
     # === ĐƯỜNG DẪN MẶC ĐỊNH TRÊN GOOGLE COLAB ===
     COLAB_DATA_DIR = "/content/data"
     DRIVE_PROJECT_DIR = "/content/drive/MyDrive/Sleep_Onset_Project"
