@@ -4,6 +4,7 @@ clean_data_npy/
 raw_uV_npy/
 /data/
 checkpoints/
+outputs/
 *.vhdr
 *.eeg
 *.vmrk
@@ -23,3 +24,12 @@ __pycache__/
 .vscode/
 .ipynb_checkpoints/
 .DS_Store
+
+# --- Dữ liệu đặc trưng trung gian (T9) ---
+data_cache/
+*.csv.gz
+*.parquet
+
+# --- File dự đoán chi tiết OOF (T10) ---
+reports/t10_oof_predictions.csv
+reports/*_oof_predictions.*
