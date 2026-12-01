@@ -1,0 +1,12 @@
+# Công cụ phát triển (không cần trong submission.py)
+# GPU (RTX, driver CUDA >= 13.2): cài torch CUDA TRƯỚC, rồi mới cài file này:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu132
+-r requirements.txt
+xgboost>=2.0     # GBM chạy CUDA: XGBRegressor(device="cuda", tree_method="hist")
+ruff>=0.6        # lint + format code (thay flake8/black/isort)
+pytest>=8.0      # unit test: causal filter, target, W-bMAE, split không rò rỉ
+pre-commit>=3.5  # tự chạy ruff + chặn file nặng trước mỗi commit
+jupyterlab       # notebook EDA
+ipykernel
+pyarrow          # đọc/ghi parquet cho bảng labels/features
+nemar-py>=0.3.1  # tải dataset nm000287 từ NEMAR
