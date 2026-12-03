@@ -22,9 +22,14 @@ from src.eval.wbmae import compute_dataset_wbmae
 
 
 def train_one_epoch(model, dataloader, optimizer, device):
+    """Huấn luyện 1 epoch, trả về loss trung bình theo số bản ghi (sequence).
+
+    Loss mỗi batch đã chia cho x.size(0) (số bản ghi) nên khi gộp các batch phải nhân lại
+    với x.size(0) và chia cho tổng số bản ghi, không phải tổng số bước hợp lệ.
+    """
     model.train()
     total_loss = 0.0
-    total_valid_steps = 0
+    total_records = 0
 
     for batch in dataloader:
         x = batch["x"].to(device)
@@ -38,17 +43,18 @@ def train_one_epoch(model, dataloader, optimizer, device):
         preds = model(x)
 
         # Tính Weighted L1 Loss có tính đến mask (loại bỏ các vị trí padding)
+        n_records = x.size(0)
         abs_err = (preds - y).abs()
-        loss = (w * abs_err * mask.float()).sum() / x.size(0)
+        loss = (w * abs_err * mask.float()).sum() / n_records
 
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
         optimizer.step()
 
-        total_loss += loss.item() * mask.sum().item()
-        total_valid_steps += mask.sum().item()
+        total_loss += loss.item() * n_records
+        total_records += n_records
 
-    return total_loss / max(total_valid_steps, 1)
+    return total_loss / max(total_records, 1)
 
 
 @torch.no_grad()
@@ -73,7 +79,7 @@ def evaluate(model, dataloader, device):
             if valid_len > 0:
                 p_arr = np.clip(preds[i, :valid_len].numpy().astype(np.float64), 0.0, 600.0)
                 t_arr = y[i, :valid_len].numpy().astype(np.float64)
-                
+
                 y_pred_dict[rid] = p_arr
                 y_true_dict[rid] = t_arr
 
@@ -105,11 +111,23 @@ def main():
     labels_df = pd.read_csv(processed_dir / "labels.csv")
     if "fold" not in labels_df.columns:
         raise ValueError("labels.csv chưa có cột 'fold'. Hãy chắc chắn đã chạy export.py trước!")
+    if "split" not in labels_df.columns:
+        raise ValueError("labels.csv chưa có cột 'split'. Hãy chạy lại export.py!")
+
+    # Chỉ CV trên các bản ghi train, loại 40 bản ghi test chính thức khỏi CV
+    n_total = len(labels_df)
+    labels_df = labels_df[labels_df["split"] == "train"].reset_index(drop=True)
+    if labels_df.empty:
+        raise ValueError("Không có bản ghi nào có split == 'train' trong labels.csv.")
+    print(f"Lọc split == 'train': giữ {len(labels_df)}/{n_total} bản ghi.")
+
+    # Sau khi lọc test (fold có thể là NaN) ép fold về int để tên file là fold0, không phải fold0.0
+    labels_df["fold"] = labels_df["fold"].astype(int)
 
     folds = sorted(labels_df["fold"].unique())
     fold_scores = []
 
-    # Khởi tạo WindowStore để cache dữ liệu .npz trong RAM
+    # Khởi tạo WindowStore để cache dữ liệu .npz trong RAM (chỉ các bản ghi train)
     all_rec_ids = labels_df["rec_id"].tolist()
     print(f"Đang nạp WindowStore cho {len(all_rec_ids)} bản ghi...")
     store = WindowStore(processed_dir, all_rec_ids, preload=True)
@@ -175,15 +193,17 @@ def main():
 
     mean_score = np.mean(fold_scores)
     std_score = np.std(fold_scores)
-    print(f"\n========================================")
-    print(f"KẾT QUẢ TRUNG BÌNH 5-FOLD (W-bMAE): {mean_score:.2f} ± {std_score:.2f}")
-    print(f"========================================")
+    print("\n========================================")
+    print(f"KẾT QUẢ TRUNG BÌNH {len(folds)}-FOLD (W-bMAE): {mean_score:.2f} ± {std_score:.2f}")
+    print("========================================")
 
     # Lưu báo cáo điểm số các fold
-    report_df = pd.DataFrame({
-        "fold": list(range(len(fold_scores))) + ["mean", "std"],
-        "wbmae": fold_scores + [mean_score, std_score],
-    })
+    report_df = pd.DataFrame(
+        {
+            "fold": [int(f) for f in folds] + ["mean", "std"],
+            "wbmae": fold_scores + [mean_score, std_score],
+        }
+    )
     os.makedirs("reports", exist_ok=True)
     report_df.to_csv("reports/t12_cnn_gru_scores.csv", index=False)
 
