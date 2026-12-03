@@ -12,17 +12,17 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
+from sklearn.model_selection import GroupKFold
+
 # Đảm bảo import được configs.py kể cả khi bấm nút Play (▶) trong VS Code
 ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-import numpy as np
-import pandas as pd
-from sklearn.model_selection import GroupKFold
-
-from configs import Config
-from src.eval.wbmae import compute_dataset_wbmae, compute_full_scores
+from configs import Config  # noqa: E402
+from src.eval.wbmae import compute_dataset_wbmae, compute_full_scores  # noqa: E402
 
 try:
     from src.eval.cv import get_folds as get_cv_splits
@@ -117,7 +117,7 @@ def load_clean_windows(meta_path: Path) -> pd.DataFrame:
     if "n2_onset" not in df.columns:
         last_rows = df.sort_values("elapsed_time").groupby("recording_id", sort=False).tail(1)
         onset_map = dict(
-            zip(last_rows["recording_id"], last_rows["elapsed_time"] + last_rows["y"])
+            zip(last_rows["recording_id"], last_rows["elapsed_time"] + last_rows["y"], strict=True)
         )
         df["n2_onset"] = df["recording_id"].map(onset_map).astype(np.float64)
 
@@ -154,7 +154,7 @@ def find_optimal_wbmae_constant(y_train: np.ndarray) -> float:
     total_weighted_mae = np.zeros_like(candidates, dtype=np.float64)
     total_weight = 0.0
 
-    for idx, ((low, high), w) in enumerate(zip(BINS, BIN_WEIGHTS)):
+    for idx, ((low, high), w) in enumerate(zip(BINS, BIN_WEIGHTS, strict=True)):
         if idx < len(BINS) - 1:
             mask = (y_clip >= low) & (y_clip < high)
         else:
