@@ -1,6 +1,6 @@
 """Script huấn luyện mô hình T12 (CNN + Causal GRU) cho dự án Sleep Onset Prediction.
 
-Sử dụnng
+Sử dụng:
     python -m src.deep_learning.train --epochs 20 --batch_size 4
 """
 
