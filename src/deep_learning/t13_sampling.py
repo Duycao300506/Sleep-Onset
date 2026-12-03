@@ -22,20 +22,41 @@ def compute_sample_weights(y_sec: np.ndarray | torch.Tensor) -> torch.Tensor:
     # Vector hóa phân bin bằng np.digitize và np.clip để tránh dùng vòng lặp thủ công
     b = np.clip(np.digitize(y_np, BIN_EDGES[1:-1], right=False), 0, len(BIN_WEIGHTS) - 1)
     weights = BIN_WEIGHTS[b]
-    
+
     return torch.as_tensor(weights, dtype=torch.float32, device=device)
 
 
-def build_weighted_sampler(y_train: np.ndarray | torch.Tensor, num_samples: int | None = None) -> WeightedRandomSampler:
+def weighted_l1_loss(
+    preds: torch.Tensor,
+    targets: torch.Tensor,
+    weights: torch.Tensor | None = None,
+    mask: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Weighted L1 Loss = trung bình có trọng số của w * |y_hat - y|."""
+    abs_err = (preds - targets).abs()
+
+    if weights is not None:
+        abs_err = abs_err * weights
+
+    if mask is not None:
+        mask_f = mask.float()
+        return (abs_err * mask_f).sum() / mask_f.sum().clamp(min=1.0)
+
+    return abs_err.mean()
+
+
+def build_weighted_sampler(
+    y_train: np.ndarray | torch.Tensor, num_samples: int | None = None
+) -> WeightedRandomSampler:
     """Tạo WeightedRandomSampler an toàn, không bị crash."""
     weights = compute_sample_weights(y_train)
     if weights.ndim > 1:
         weights = weights.mean(dim=1)  # Quy đổi về 1 chiều nếu tensor đầu vào dạng 2 chiều (B, L)
-    
+
     if num_samples is None:
         num_samples = len(weights)
-    
-    # Sửa đúng tên tham số PyTorch: posinf và neginf thay vì positiveinf/negativeinf[cite: 8]
+
+    # Sửa đúng tên tham số PyTorch: posinf và neginf thay vì positiveinf/negativeinf
     weights = torch.nan_to_num(weights, nan=1.0, posinf=1.0, neginf=1.0)
     weights = torch.clamp(weights, min=1e-6, max=1e3)
 
