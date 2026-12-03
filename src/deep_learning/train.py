@@ -18,7 +18,7 @@ from torch.utils.data import DataLoader
 from configs import Config
 from src.data.dataset import SleepSequenceDataset, WindowStore, collate_sequences
 from src.deep_learning.t12_cnn_gru import CNNCausalGRU
-from src.eval.wbmae import compute_wbmae
+from src.eval.wbmae import compute_dataset_wbmae
 
 
 def train_one_epoch(model, dataloader, optimizer, device):
@@ -39,7 +39,7 @@ def train_one_epoch(model, dataloader, optimizer, device):
 
         # Tính Weighted L1 Loss có tính đến mask (loại bỏ các vị trí padding)
         abs_err = (preds - y).abs()
-        loss = (w * abs_err * mask.float()).sum() / mask.sum().clamp(min=1.0)
+        loss = (w * abs_err * mask.float()).sum() / x.size(0)
 
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
@@ -53,32 +53,33 @@ def train_one_epoch(model, dataloader, optimizer, device):
 
 @torch.no_grad()
 def evaluate(model, dataloader, device):
-    """Đánh giá trên tập validation, tính W-bMAE chính thức."""
+    """Đánh giá trên tập validation, tính W-bMAE chính thức theo từng rec_id."""
     model.eval()
-    all_preds = []
-    all_targets = []
+    y_true_dict = {}
+    y_pred_dict = {}
 
     for batch in dataloader:
         x = batch["x"].to(device)
         y = batch["y"]
         mask = batch["mask"]
+        rec_ids = batch["rec_id"]
 
         # Chạy dự đoán
         preds = model(x).cpu()
 
-        # Trích xuất các vị trí hợp lệ (không tính padding)
         for i in range(len(preds)):
+            rid = rec_ids[i]
             valid_len = mask[i].sum().item()
             if valid_len > 0:
-                all_preds.extend(preds[i, :valid_len].numpy().tolist())
-                all_targets.extend(y[i, :valid_len].numpy().tolist())
+                p_arr = np.clip(preds[i, :valid_len].numpy().astype(np.float64), 0.0, 600.0)
+                t_arr = y[i, :valid_len].numpy().astype(np.float64)
+                
+                y_pred_dict[rid] = p_arr
+                y_true_dict[rid] = t_arr
 
-    all_preds = np.clip(np.array(all_preds), 0.0, 600.0)
-    all_targets = np.array(all_targets)
-
-    # Tính điểm W-bMAE chuẩn
-    metrics = compute_wbmae(all_targets, all_preds)
-    return metrics["wbmae"]
+    # Gọi hàm tính W-bMAE chuẩn dạng dictionary theo yêu cầu của module đánh giá
+    mean_score, _ = compute_dataset_wbmae(y_true_dict, y_pred_dict)
+    return mean_score
 
 
 def main():
