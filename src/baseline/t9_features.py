@@ -13,11 +13,6 @@ import argparse
 import sys
 from pathlib import Path
 
-# Đảm bảo import được configs.py kể cả khi bấm nút Play (▶) trong VS Code
-ROOT_DIR = Path(__file__).resolve().parents[2]
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
-
 import mne
 import numpy as np
 import pandas as pd
@@ -25,8 +20,13 @@ from scipy.signal import butter, sosfilt, sosfilt_zi, welch
 from scipy.stats import kurtosis
 from tqdm import tqdm
 
-from configs import Config
-from src.baseline.t8_dummy import load_sessions_table
+# Đảm bảo import được configs.py kể cả khi bấm nút Play (▶) trong VS Code
+ROOT_DIR = Path(__file__).resolve().parents[2]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from configs import Config  # noqa: E402
+from src.baseline.t8_dummy import load_sessions_table  # noqa: E402
 
 CHANNEL_NAMES = getattr(Config, "CHANNEL_NAMES", ["TP9", "AF7", "AF8", "TP10"])
 

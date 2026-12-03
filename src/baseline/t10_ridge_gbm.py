@@ -13,26 +13,27 @@ import sys
 import time
 from pathlib import Path
 
-# Đảm bảo import được configs.py kể cả khi bấm nút Play (▶) trong VS Code
-ROOT_DIR = Path(__file__).resolve().parents[2]
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
-
+import lightgbm as lgb
 import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import lightgbm as lgb
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import RidgeCV
 from sklearn.model_selection import GroupKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
-from configs import Config
-from src.baseline.t8_dummy import df_to_recording_dicts
-from src.eval.wbmae import compute_dataset_wbmae, compute_full_scores
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+
+# Đảm bảo import được configs.py kể cả khi bấm nút Play (▶) trong VS Code
+ROOT_DIR = Path(__file__).resolve().parents[2]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from configs import Config  # noqa: E402
+from src.baseline.t8_dummy import df_to_recording_dicts  # noqa: E402
+from src.eval.wbmae import compute_dataset_wbmae, compute_full_scores  # noqa: E402
 
 try:
     from src.eval.cv import get_folds as get_cv_splits
@@ -66,7 +67,7 @@ def compute_wbmae_sample_weights(df: pd.DataFrame) -> np.ndarray:
 
         non_empty_w_sum = 0.0
         bin_masks = []
-        for i, ((lo, hi), w_bin) in enumerate(zip(Config.BINS, Config.BIN_WEIGHTS)):
+        for i, ((lo, hi), w_bin) in enumerate(zip(Config.BINS, Config.BIN_WEIGHTS, strict=True)):
             mask = (
                 (y_rec >= lo) & (y_rec <= hi)
                 if i == len(Config.BINS) - 1

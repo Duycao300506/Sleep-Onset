@@ -1,6 +1,7 @@
 import numpy as np
 import torch
 from scipy.stats import pearsonr
+
 from configs import Config
 
 
@@ -12,7 +13,7 @@ def compute_recording_wbmae(y_true, y_pred, bins=Config.BINS, weights=Config.BIN
     weighted_sum = 0.0
     total_weight = 0.0
 
-    for idx, ((lo, hi), w) in enumerate(zip(bins, weights)):
+    for idx, ((lo, hi), w) in enumerate(zip(bins, weights, strict=True)):
         mask = (y_true >= lo) & (y_true <= hi) if idx == len(bins) - 1 else (y_true >= lo) & (y_true < hi)
         if np.any(mask):
             mae_bin = np.mean(np.abs(y_pred[mask] - y_true[mask]))
