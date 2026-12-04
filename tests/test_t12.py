@@ -77,7 +77,8 @@ def test_t12_causal_streaming_equals_offline_and_deepcopy():
 
 def test_t12_masked_padding_does_not_corrupt_batchnorm_or_outputs():
     torch.manual_seed(Config.SEED)
-    model_a = CNNCausalGRU(d_model=32, gru_hidden=32, aux_dim=0)
+    # Tắt dropout để so sánh chính xác từng chữ số giữa L=6 và L=16 (chỉ kiểm tra BatchNorm + GRU)
+    model_a = CNNCausalGRU(d_model=32, gru_hidden=32, dropout=0.0, aux_dim=0)
     model_b = copy.deepcopy(model_a)
     model_a.train()
     model_b.train()
