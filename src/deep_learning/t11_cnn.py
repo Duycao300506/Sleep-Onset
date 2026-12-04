@@ -42,30 +42,32 @@ class SingleWindowCNN(nn.Module):
             nn.GELU(),
             nn.Linear(64, 1),
         )
+        # Khởi tạo bias gần vùng tối ưu W-bMAE (~100s) giúp hội tụ ổn định, không bão hòa ở 0s
+        nn.init.constant_(self.head[-1].bias, 100.0)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # Hỗ trợ cả 3D (B, C, T) lẫn 4D (B, L, C, T) mà vẫn hoàn toàn độc lập từng cửa sổ
+        if x.ndim == 4:
+            bsz, seq_len, channels, win_len = x.shape
+            flat_x = x.reshape(bsz * seq_len, channels, win_len)
+            features = self.encoder(flat_x)
+            predictions = self.head(features).reshape(bsz, seq_len)
+            return predictions
 
         # Extract features independently from each window.
         features = self.encoder(x)
 
-        # Generate raw regression predictions.
+        # Generate raw regression predictions (không dùng sigmoid/clamp khi train để giữ gradient).
         predictions = self.head(features)
-
-        # Restrict predictions to the target range.
-        predictions = (
-            torch.sigmoid(predictions)
-            * Config.TARGET_CAP_SEC
-        )
-
         return predictions.squeeze(-1)
 
     @torch.no_grad()
     def predict(self, x: torch.Tensor) -> torch.Tensor:
         """
-        Predict the remaining time during inference.
+        Predict the remaining time during inference, clamped to [0, TARGET_CAP_SEC].
         """
         self.eval()
-        return self.forward(x)
+        return torch.clamp(self.forward(x), min=0.0, max=Config.TARGET_CAP_SEC)
 
     def reset_state(self) -> None:
         """
