@@ -1,32 +1,63 @@
 """Script huấn luyện mô hình T12 (CNN + Causal GRU) cho dự án Sleep Onset Prediction.
 
+Cải tiến ổn định 5-fold (chống sập về hằng số ~62s):
+    - Truyền `mask` vào `CNNCausalGRU` để `BatchNorm1d` chỉ học trên cửa sổ thật (không pad 0).
+    - Dùng Weighted Smooth L1 Loss (`beta=5.0s`) bám sát W-bMAE nhưng mượt gradient quanh cực tiểu.
+    - Truyền đặc trưng phụ trợ hoàn toàn nhân quả (`elapsed / 600` và cờ QC `bad`, tắt bằng `--no_aux`).
+    - Cố định seed theo từng fold, LR warmup + CosineAnnealingLR, Early Stopping.
+    - Đánh giá thêm 40 bản ghi `official_test_seen` và xuất đủ 24 cột chuẩn `compute_full_scores`.
+
 Sử dụng:
-    python -m src.deep_learning.train --epochs 20 --batch_size 4
+    python -m src.deep_learning.train --processed_dir data/processed --epochs 25 --batch_size 8 --save_dir checkpoints
 """
 
 from __future__ import annotations
 
 import argparse
-import os
+import math
+import random
+import time
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import torch
+import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
 from configs import Config
 from src.data.dataset import SleepSequenceDataset, WindowStore, collate_sequences
 from src.deep_learning.t12_cnn_gru import CNNCausalGRU
-from src.eval.wbmae import compute_dataset_wbmae
+from src.eval.cv import get_folds_from_column
+from src.eval.wbmae import compute_dataset_wbmae, compute_full_scores
 
 
-def train_one_epoch(model, dataloader, optimizer, device):
-    """Huấn luyện 1 epoch, trả về loss trung bình theo số bản ghi (sequence).
+def set_seed(seed: int) -> None:
+    """Cố định seed cho Python và PyTorch (Dataset đã dùng `np.random.default_rng(seed)`)."""
+    random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
 
-    Loss mỗi batch đã chia cho x.size(0) (số bản ghi) nên khi gộp các batch phải nhân lại
-    với x.size(0) và chia cho tổng số bản ghi, không phải tổng số bước hợp lệ.
-    """
+
+def build_aux_tensor(batch: dict, device: torch.device) -> torch.Tensor:
+    """Tạo tensor đặc trưng phụ trợ nhân quả (B, L, 2): [elapsed_s / 600, bad_flag]."""
+    elapsed_norm = (batch["elapsed"].to(device) / float(Config.TARGET_CAP_SEC)).clamp(0.0, 2.5)
+    bad_flag = batch["bad"].to(device).float()
+    return torch.stack([elapsed_norm, bad_flag], dim=-1)
+
+
+def train_one_epoch(
+    model: CNNCausalGRU,
+    dataloader: DataLoader,
+    optimizer: torch.optim.Optimizer,
+    device: torch.device,
+    use_aux: bool = True,
+    smooth_beta: float = 5.0,
+    grad_clip: float = Config.GRAD_CLIP,
+    chunk_size: int = 512,
+) -> float:
+    """Huấn luyện 1 epoch, trả về loss trung bình theo số bản ghi (sequence)."""
     model.train()
     total_loss = 0.0
     total_records = 0
@@ -36,19 +67,23 @@ def train_one_epoch(model, dataloader, optimizer, device):
         y = batch["y"].to(device)
         w = batch["w"].to(device)
         mask = batch["mask"].to(device)
+        aux = build_aux_tensor(batch, device) if use_aux else None
 
         optimizer.zero_grad()
 
-        # Mô hình xử lý chuỗi trực tiếp (B, L, C, T)
-        preds = model(x)
+        # Truyền `mask` để CNN/BatchNorm chỉ tính trên cửa sổ thật (không dính padding 0)
+        preds = model(x, mask=mask, aux=aux, clamp_output=False, chunk_size=chunk_size)
 
-        # Tính Weighted L1 Loss có tính đến mask (loại bỏ các vị trí padding)
         n_records = x.size(0)
-        abs_err = (preds - y).abs()
-        loss = (w * abs_err * mask.float()).sum() / n_records
+        if smooth_beta > 0.0:
+            point_err = F.smooth_l1_loss(preds, y, reduction="none", beta=smooth_beta)
+        else:
+            point_err = (preds - y).abs()
+
+        loss = (w * point_err * mask.float()).sum() / n_records
 
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=grad_clip)
         optimizer.step()
 
         total_loss += loss.item() * n_records
@@ -58,87 +93,171 @@ def train_one_epoch(model, dataloader, optimizer, device):
 
 
 @torch.no_grad()
-def evaluate(model, dataloader, device):
-    """Đánh giá trên tập validation, tính W-bMAE chính thức theo từng rec_id."""
+def predict_dataset(
+    model: CNNCausalGRU,
+    dataloader: DataLoader,
+    device: torch.device,
+    use_aux: bool = True,
+    chunk_size: int = 512,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Chạy suy luận trên toàn bộ dataloader và gom kết quả theo `rec_id`."""
     model.eval()
-    y_true_dict = {}
-    y_pred_dict = {}
+    y_true_dict: dict[str, np.ndarray] = {}
+    y_pred_dict: dict[str, np.ndarray] = {}
 
     for batch in dataloader:
         x = batch["x"].to(device)
         y = batch["y"]
         mask = batch["mask"]
         rec_ids = batch["rec_id"]
+        aux = build_aux_tensor(batch, device) if use_aux else None
 
-        # Chạy dự đoán
-        preds = model(x).cpu()
+        preds = model.predict(
+            x,
+            mask=mask.to(device),
+            aux=aux,
+            chunk_size=chunk_size,
+        ).cpu()
 
         for i in range(len(preds)):
             rid = rec_ids[i]
-            valid_len = mask[i].sum().item()
+            valid_len = int(mask[i].sum().item())
             if valid_len > 0:
-                p_arr = np.clip(preds[i, :valid_len].numpy().astype(np.float64), 0.0, 600.0)
+                p_arr = np.clip(
+                    preds[i, :valid_len].numpy().astype(np.float64),
+                    0.0,
+                    Config.TARGET_CAP_SEC,
+                )
                 t_arr = y[i, :valid_len].numpy().astype(np.float64)
-
                 y_pred_dict[rid] = p_arr
                 y_true_dict[rid] = t_arr
 
-    # Gọi hàm tính W-bMAE chuẩn dạng dictionary theo yêu cầu của module đánh giá
+    return y_true_dict, y_pred_dict
+
+
+@torch.no_grad()
+def evaluate(
+    model: CNNCausalGRU,
+    dataloader: DataLoader,
+    device: torch.device,
+    use_aux: bool = True,
+    chunk_size: int = 512,
+) -> tuple[float, dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Đánh giá W-bMAE chính thức theo từng rec_id và trả về dict nhãn/dự đoán."""
+    y_true_dict, y_pred_dict = predict_dataset(
+        model, dataloader, device, use_aux=use_aux, chunk_size=chunk_size
+    )
     mean_score, _ = compute_dataset_wbmae(y_true_dict, y_pred_dict)
-    return mean_score
+    return mean_score, y_true_dict, y_pred_dict
 
 
-def main():
+def _make_warmup_cosine_scheduler(
+    optimizer: torch.optim.Optimizer,
+    total_epochs: int,
+    warmup_epochs: int = 2,
+    min_lr_ratio: float = 0.05,
+) -> torch.optim.lr_scheduler.LambdaLR:
+    """Warmup tuyến tính những epoch đầu rồi giảm theo cosine để tránh sốc gradient ở GRU."""
+    warmup = max(0, min(warmup_epochs, max(total_epochs - 1, 0)))
+
+    def lr_lambda(epoch_idx: int) -> float:
+        if warmup > 0 and epoch_idx < warmup:
+            return float(epoch_idx + 1) / float(warmup)
+        denom = max(total_epochs - warmup, 1)
+        progress = min(max(epoch_idx - warmup, 0) / float(denom), 1.0)
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        return min_lr_ratio + (1.0 - min_lr_ratio) * cosine
+
+    return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lr_lambda)
+
+
+def main() -> None:
     parser = argparse.ArgumentParser(description="Huấn luyện mô hình T12 CNN + Causal GRU")
     parser.add_argument("--processed_dir", type=str, default=Config.PROCESSED_DIR)
     parser.add_argument("--save_dir", type=str, default="checkpoints")
-    parser.add_argument("--batch_size", type=int, default=4)
-    parser.add_argument("--epochs", type=int, default=20)
-    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--out_dir", type=str, default="reports")
+    parser.add_argument("--batch_size", type=int, default=8)
+    parser.add_argument("--epochs", type=int, default=25)
+    parser.add_argument("--lr", type=float, default=5e-4)
     parser.add_argument("--d_model", type=int, default=128)
     parser.add_argument("--gru_hidden", type=int, default=128)
+    parser.add_argument("--gru_layers", type=int, default=1)
+    parser.add_argument("--dropout", type=float, default=0.2)
+    parser.add_argument("--smooth_beta", type=float, default=5.0)
+    parser.add_argument("--warmup_epochs", type=int, default=2)
+    parser.add_argument("--patience", type=int, default=7)
+    parser.add_argument("--chunk_size", type=int, default=512)
     parser.add_argument("--num_workers", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=Config.SEED)
+    parser.add_argument(
+        "--no_aux",
+        action="store_true",
+        help="Chỉ dùng sóng EEG thô (không nối thêm đặc trưng phụ trợ elapsed & cờ QC bad).",
+    )
     args = parser.parse_args()
 
+    use_aux = not args.no_aux
+    aux_dim = 2 if use_aux else 0
+    variant_name = "T12_CNNCausalGRU_aux" if use_aux else "T12_CNNCausalGRU_EEG_only"
+
+    set_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"=== Huấn luyện T12 trên thiết bị: {device} ===")
+    print(f"=== Huấn luyện {variant_name} trên thiết bị: {device} ===")
 
     processed_dir = Path(args.processed_dir)
     save_dir = Path(args.save_dir)
+    out_dir = Path(args.out_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Đọc labels.csv đã có sẵn cột 'fold' từ Phần 1
     labels_df = pd.read_csv(processed_dir / "labels.csv")
     if "fold" not in labels_df.columns:
         raise ValueError("labels.csv chưa có cột 'fold'. Hãy chắc chắn đã chạy export.py trước!")
     if "split" not in labels_df.columns:
         raise ValueError("labels.csv chưa có cột 'split'. Hãy chạy lại export.py!")
 
-    # Chỉ CV trên các bản ghi train, loại 40 bản ghi test chính thức khỏi CV
-    n_total = len(labels_df)
-    labels_df = labels_df[labels_df["split"] == "train"].reset_index(drop=True)
-    if labels_df.empty:
+    train_df = labels_df[labels_df["split"] == "train"].reset_index(drop=True)
+    test_df = labels_df[labels_df["split"] == "test"].reset_index(drop=True)
+    if train_df.empty:
         raise ValueError("Không có bản ghi nào có split == 'train' trong labels.csv.")
-    print(f"Lọc split == 'train': giữ {len(labels_df)}/{n_total} bản ghi.")
 
-    # Sau khi lọc test (fold có thể là NaN) ép fold về int để tên file là fold0, không phải fold0.0
-    labels_df["fold"] = labels_df["fold"].astype(int)
+    train_df["fold"] = train_df["fold"].astype(int)
+    _ = get_folds_from_column(train_df, fold_col="fold", group_col="participant_id", verify=True)
+    folds = sorted(train_df["fold"].unique().tolist())
+    print(
+        f"Tổng bản ghi: {len(labels_df)} | Train CV: {len(train_df)} ({len(folds)} fold) | "
+        f"Official Test: {len(test_df)}"
+    )
 
-    folds = sorted(labels_df["fold"].unique())
-    fold_scores = []
-
-    # Khởi tạo WindowStore để cache dữ liệu .npz trong RAM (chỉ các bản ghi train)
     all_rec_ids = labels_df["rec_id"].tolist()
     print(f"Đang nạp WindowStore cho {len(all_rec_ids)} bản ghi...")
     store = WindowStore(processed_dir, all_rec_ids, preload=True)
 
-    for fold in folds:
-        print(f"\n--- BẮT ĐẦU FOLD {fold} / {len(folds) - 1} ---")
-        train_ids = labels_df[labels_df["fold"] != fold]["rec_id"].tolist()
-        val_ids = labels_df[labels_df["fold"] == fold]["rec_id"].tolist()
+    oof_true: dict[str, np.ndarray] = {}
+    oof_pred: dict[str, np.ndarray] = {}
+    fold_rows: list[dict] = []
+    fold_scores: list[float] = []
+    best_ckpts: list[Path] = []
+    total_params = 0
+    trainable_params = 0
+    t_cv_start = time.perf_counter()
 
-        train_ds = SleepSequenceDataset(processed_dir, train_ids, train=True, store=store)
-        val_ds = SleepSequenceDataset(processed_dir, val_ids, train=False, store=store)
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+
+    for fold in folds:
+        print(f"\n--- BẮT ĐẦU FOLD {fold} / {folds[-1]} ---")
+        set_seed(args.seed + fold)
+
+        train_ids = train_df[train_df["fold"] != fold]["rec_id"].tolist()
+        val_ids = train_df[train_df["fold"] == fold]["rec_id"].tolist()
+
+        train_ds = SleepSequenceDataset(
+            processed_dir, train_ids, train=True, store=store, seed=args.seed + fold
+        )
+        val_ds = SleepSequenceDataset(
+            processed_dir, val_ids, train=False, store=store, seed=args.seed + fold
+        )
 
         train_loader = DataLoader(
             train_ds,
@@ -155,57 +274,219 @@ def main():
             num_workers=args.num_workers,
         )
 
-        # Khởi tạo mô hình T12 (CNN + Causal GRU)
         model = CNNCausalGRU(
-            in_channels=4,
+            in_channels=Config.IN_CHANNELS,
             d_model=args.d_model,
             gru_hidden=args.gru_hidden,
-            gru_layers=1,
-            dropout=0.2,
+            gru_layers=args.gru_layers,
+            dropout=args.dropout,
+            aux_dim=aux_dim,
         ).to(device)
+        total_params = sum(p.numel() for p in model.parameters())
+        trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
         optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
-        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-            optimizer, mode="min", factor=0.5, patience=3
+        scheduler = _make_warmup_cosine_scheduler(
+            optimizer, total_epochs=args.epochs, warmup_epochs=args.warmup_epochs
         )
 
         best_val_wbmae = float("inf")
+        no_improve = 0
         best_model_path = save_dir / f"t12_fold{fold}_best.pt"
+        t_fold = time.perf_counter()
 
         for epoch in range(1, args.epochs + 1):
-            train_loss = train_one_epoch(model, train_loader, optimizer, device)
-            val_wbmae = evaluate(model, val_loader, device)
-
-            scheduler.step(val_wbmae)
+            train_loss = train_one_epoch(
+                model,
+                train_loader,
+                optimizer,
+                device,
+                use_aux=use_aux,
+                smooth_beta=args.smooth_beta,
+                grad_clip=Config.GRAD_CLIP,
+                chunk_size=args.chunk_size,
+            )
+            val_wbmae, _, _ = evaluate(
+                model, val_loader, device, use_aux=use_aux, chunk_size=args.chunk_size
+            )
+            cur_lr = optimizer.param_groups[0]["lr"]
+            scheduler.step()
 
             print(
                 f"Epoch {epoch:02d}/{args.epochs:02d} | "
+                f"LR: {cur_lr:.2e} | "
                 f"Train Loss: {train_loss:.4f} | "
                 f"Val W-bMAE: {val_wbmae:.2f}"
             )
 
-            if val_wbmae < best_val_wbmae:
+            if val_wbmae < best_val_wbmae - 1e-4:
                 best_val_wbmae = val_wbmae
+                no_improve = 0
                 torch.save(model.state_dict(), best_model_path)
+            else:
+                no_improve += 1
+                if args.patience > 0 and no_improve >= args.patience:
+                    print(f"Early stopping tại epoch {epoch} (không cải thiện {no_improve} epoch).")
+                    break
 
-        print(f"--> Fold {fold} hoàn tất. Best Val W-bMAE: {best_val_wbmae:.2f}")
-        fold_scores.append(best_val_wbmae)
+        fold_time_s = time.perf_counter() - t_fold
+        model.load_state_dict(torch.load(best_model_path, map_location=device, weights_only=True))
+        best_score, yt_fold, yp_fold = evaluate(
+            model, val_loader, device, use_aux=use_aux, chunk_size=args.chunk_size
+        )
 
-    mean_score = np.mean(fold_scores)
-    std_score = np.std(fold_scores)
-    print("\n========================================")
-    print(f"KẾT QUẢ TRUNG BÌNH {len(folds)}-FOLD (W-bMAE): {mean_score:.2f} ± {std_score:.2f}")
-    print("========================================")
+        peak_gpu_mb = (
+            float(torch.cuda.max_memory_allocated(device) / (1024**2))
+            if device.type == "cuda"
+            else np.nan
+        )
+        fold_detail = compute_full_scores(
+            yt_fold,
+            yp_fold,
+            brain_model_name="dl_t12_cnn_gru",
+            model_variant=variant_name,
+            loss_name=f"{{'name': 'WbMAE_SmoothL1', 'beta': {args.smooth_beta}}}",
+            n_total_params=total_params,
+            n_trainable_params=trainable_params,
+            training_time_s=fold_time_s,
+            peak_gpu_memory_mb=peak_gpu_mb,
+            seed=args.seed + fold,
+            eval_mode="5fold_group_cv_unseen",
+        )
+        fold_detail["fold"] = fold
+        fold_rows.append(fold_detail)
+        fold_scores.append(best_score)
+        best_ckpts.append(best_model_path)
 
-    # Lưu báo cáo điểm số các fold
-    report_df = pd.DataFrame(
-        {
-            "fold": [int(f) for f in folds] + ["mean", "std"],
-            "wbmae": fold_scores + [mean_score, std_score],
-        }
+        oof_true.update(yt_fold)
+        oof_pred.update(yp_fold)
+        print(f"--> Fold {fold} hoàn tất. Best Val W-bMAE: {best_score:.2f}")
+
+    total_cv_time_s = time.perf_counter() - t_cv_start
+    peak_gpu_mb = (
+        float(torch.cuda.max_memory_allocated(device) / (1024**2))
+        if device.type == "cuda"
+        else np.nan
     )
-    os.makedirs("reports", exist_ok=True)
-    report_df.to_csv("reports/t12_cnn_gru_scores.csv", index=False)
+
+    score_rows: list[dict] = []
+    row_unseen = compute_full_scores(
+        oof_true,
+        oof_pred,
+        brain_model_name="dl_t12_cnn_gru",
+        model_variant=variant_name,
+        loss_name=f"{{'name': 'WbMAE_SmoothL1', 'beta': {args.smooth_beta}}}",
+        n_total_params=total_params,
+        n_trainable_params=trainable_params,
+        training_time_s=total_cv_time_s,
+        peak_gpu_memory_mb=peak_gpu_mb,
+        seed=args.seed,
+        eval_mode="5fold_group_cv_unseen",
+    )
+    row_unseen["fold_wbmae_mean"] = float(np.mean(fold_scores))
+    row_unseen["fold_wbmae_std"] = (
+        float(np.std(fold_scores, ddof=1)) if len(fold_scores) > 1 else 0.0
+    )
+    score_rows.append(row_unseen)
+
+    # Đánh giá trên 40 bản ghi test chính thức (trung bình dự đoán 5 fold)
+    if not test_df.empty:
+        test_ds = SleepSequenceDataset(
+            processed_dir, test_df["rec_id"].tolist(), train=False, store=store, seed=args.seed
+        )
+        test_loader = DataLoader(
+            test_ds,
+            batch_size=args.batch_size,
+            shuffle=False,
+            collate_fn=collate_sequences,
+            num_workers=args.num_workers,
+        )
+        test_true: dict[str, np.ndarray] = {}
+        test_preds_per_fold: dict[str, list[np.ndarray]] = {}
+
+        model = CNNCausalGRU(
+            in_channels=Config.IN_CHANNELS,
+            d_model=args.d_model,
+            gru_hidden=args.gru_hidden,
+            gru_layers=args.gru_layers,
+            dropout=args.dropout,
+            aux_dim=aux_dim,
+        ).to(device)
+        for ckpt_path in best_ckpts:
+            model.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
+            yt_test, yp_test = predict_dataset(
+                model, test_loader, device, use_aux=use_aux, chunk_size=args.chunk_size
+            )
+            test_true = yt_test
+            for rid, pred_arr in yp_test.items():
+                test_preds_per_fold.setdefault(rid, []).append(pred_arr)
+
+        test_pred_ens = {
+            rid: np.clip(np.mean(arrs, axis=0), 0.0, Config.TARGET_CAP_SEC)
+            for rid, arrs in test_preds_per_fold.items()
+        }
+        row_seen = compute_full_scores(
+            test_true,
+            test_pred_ens,
+            brain_model_name="dl_t12_cnn_gru",
+            model_variant=variant_name,
+            loss_name=f"{{'name': 'WbMAE_SmoothL1', 'beta': {args.smooth_beta}}}",
+            n_total_params=total_params,
+            n_trainable_params=trainable_params,
+            training_time_s=total_cv_time_s,
+            peak_gpu_memory_mb=peak_gpu_mb,
+            seed=args.seed,
+            eval_mode="official_test_seen",
+        )
+        row_seen["fold_wbmae_mean"] = row_seen["test/wbmae"]
+        row_seen["fold_wbmae_std"] = 0.0
+        score_rows.append(row_seen)
+
+    # Lưu bảng điểm 24 cột, chi tiết từng fold và dự đoán OOF
+    scores_df = pd.DataFrame(score_rows)
+    folds_df = pd.DataFrame(fold_rows)
+    oof_records = []
+    for rid in train_df["rec_id"].tolist():
+        if rid not in oof_true:
+            continue
+        yt = oof_true[rid]
+        yp = oof_pred[rid]
+        for w_idx, (y_val, p_val) in enumerate(zip(yt, yp, strict=True)):
+            oof_records.append(
+                {
+                    "rec_id": rid,
+                    "window_idx": w_idx,
+                    "elapsed_time": float((w_idx + 1) * Config.WINDOW_SEC),
+                    "y": float(y_val),
+                    "y_pred": float(p_val),
+                }
+            )
+    oof_df = pd.DataFrame(oof_records)
+
+    scores_csv = out_dir / "t12_cnn_gru_scores.csv"
+    folds_csv = out_dir / "t12_cnn_gru_folds.csv"
+    oof_csv = out_dir / "t12_oof_predictions.csv"
+    scores_df.to_csv(scores_csv, index=False)
+    folds_df.to_csv(folds_csv, index=False)
+    oof_df.to_csv(oof_csv, index=False)
+
+    cols_show = [
+        "model_variant",
+        "eval_mode",
+        "test/wbmae",
+        "fold_wbmae_mean",
+        "fold_wbmae_std",
+        "test/bmae",
+        "test/mae",
+        "test/rmse",
+    ]
+    print("\n========================================")
+    print(f"KẾT QUẢ {variant_name} (W-bMAE, càng THẤP càng tốt)")
+    print("========================================")
+    print(scores_df[cols_show].round(2).to_string(index=False))
+    print(f"\n-> Bảng tổng hợp 24 cột : {scores_csv}")
+    print(f"-> Chi tiết 5 fold      : {folds_csv}")
+    print(f"-> Dự đoán OOF          : {oof_csv}")
 
 
 if __name__ == "__main__":
