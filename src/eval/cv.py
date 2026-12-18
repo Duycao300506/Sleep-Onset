@@ -516,55 +516,55 @@ def _run_self_test() -> None:
     for (tr1, va1), (tr2, va2) in zip(folds, folds_from_col, strict=True):
         assert np.array_equal(tr1, tr2) and np.array_equal(va1, va2)
 
-    print(f"=== SELF-TEST {Config.N_FOLDS}-FOLD GROUPKFOLD (KHÔNG RÒ RỈ PARTICIPANT) ===")
+    print(f"=== SELF-TEST {Config.N_FOLDS}-FOLD GROUPKFOLD (NO PARTICIPANT LEAKAGE) ===")
     print(summary.round(2).to_string(index=False))
-    print("\nOK: Kiểm tra hoàn tất, không phát hiện rò rỉ participant_id.")
+    print("\nOK: Verification passed, no participant_id leakage detected.")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Chia 5-fold theo participant_id cho dự án Sleep-Onset."
+        description="Split 5-fold CV by participant_id for the Sleep-Onset project."
     )
     parser.add_argument(
         "--meta_path",
         type=Path,
         default=None,
-        help="Đường dẫn tới file metadata (.csv hoặc .parquet) chứa cột participant_id. "
-        "Nếu bỏ trống sẽ chạy self-test trên dữ liệu giả lập.",
+        help="Path to metadata file (.csv or .parquet) containing participant_id. "
+        "Runs a synthetic self-test when omitted.",
     )
     parser.add_argument(
         "--group_col",
         type=str,
         default="participant_id",
-        help="Tên cột nhóm (mặc định: participant_id).",
+        help="Group column name (default: participant_id).",
     )
     parser.add_argument(
         "--n_splits",
         type=int,
         default=Config.N_FOLDS,
-        help=f"Số fold (mặc định: {Config.N_FOLDS}).",
+        help=f"Number of folds (default: {Config.N_FOLDS}).",
     )
     parser.add_argument(
         "--only_train_split",
         action="store_true",
-        help="Nếu file có cột `split`, chỉ chia fold trên các dòng có split == 'train'.",
+        help="If a `split` column exists, assign folds only to rows with split == 'train'.",
     )
     parser.add_argument(
         "--no_sync_labels",
         action="store_true",
-        help="Bỏ qua đồng bộ từ labels.csv/StratifiedGroupKFold, ép dùng GroupKFold thuần.",
+        help="Skip syncing with labels.csv / StratifiedGroupKFold and force plain GroupKFold.",
     )
     parser.add_argument(
         "--labels_path",
         type=Path,
         default=None,
-        help="Tùy chọn: đường dẫn file labels.csv của Phần 1 để đồng bộ fold.",
+        help="Optional path to Part 1 labels.csv for fold synchronization.",
     )
     parser.add_argument(
         "--out_path",
         type=Path,
         default=None,
-        help="Tùy chọn: đường dẫn lưu file đã gắn thêm cột `fold` (.csv hoặc .parquet).",
+        help="Optional output path (.csv or .parquet) with assigned `fold` column.",
     )
     args = parser.parse_args()
 
@@ -573,7 +573,7 @@ def main() -> None:
         return
 
     if not args.meta_path.exists():
-        raise FileNotFoundError(f"Không tìm thấy file: {args.meta_path}")
+        raise FileNotFoundError(f"File not found: {args.meta_path}")
 
     df = (
         pd.read_parquet(args.meta_path)
@@ -595,7 +595,7 @@ def main() -> None:
     folds = get_folds_from_column(df_with_folds, fold_col="fold", group_col=args.group_col)
     summary = summarize_folds(df_with_folds, folds=folds, group_col=args.group_col)
 
-    print(f"=== THỐNG KÊ {args.n_splits}-FOLD CV ({args.meta_path}) ===")
+    print(f"=== {args.n_splits}-FOLD CV SUMMARY ({args.meta_path}) ===")
     print(summary.round(2).to_string(index=False))
 
     if args.out_path is not None:
@@ -604,7 +604,7 @@ def main() -> None:
             df_with_folds.to_parquet(args.out_path, index=False)
         else:
             df_with_folds.to_csv(args.out_path, index=False)
-        print(f"\n-> Đã lưu file kèm cột `fold`: {args.out_path}")
+        print(f"\n-> Saved file with `fold` column: {args.out_path}")
 
 
 if __name__ == "__main__":
