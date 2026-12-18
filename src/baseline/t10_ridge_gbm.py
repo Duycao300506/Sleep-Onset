@@ -156,7 +156,7 @@ def run_t10(features_file: Path, out_dir: Path, smooth_span: int = 6):
     cv_lgbm_importances = []
 
     for variant, model_type, cols, loss_name in experiments:
-        print(f"Đang chạy {Config.N_FOLDS}-fold CV cho {variant} ({len(cols)} đặc trưng)...")
+        print(f"Running {Config.N_FOLDS}-fold CV for {variant} ({len(cols)} features)...")
         t0 = time.perf_counter()
         oof_true, oof_pred = {}, {}
         oof_vec = np.zeros(len(train_df), dtype=np.float64)
@@ -289,7 +289,7 @@ def run_t10(features_file: Path, out_dir: Path, smooth_span: int = 6):
         "test/mae",
         "test/r2_score",
     ]
-    print("\n=== BẢNG TỔNG KẾT BASELINE (W-bMAE, càng THẤP càng tốt) ===")
+    print("\n=== BASELINE SUMMARY (W-bMAE, lower is better) ===")
     print(
         combined[combined["eval_mode"] == "5fold_group_cv_unseen"][cols_show]
         .sort_values("test/wbmae")
@@ -297,7 +297,7 @@ def run_t10(features_file: Path, out_dir: Path, smooth_span: int = 6):
         .to_string(index=False)
     )
     if (combined["eval_mode"] == "official_test_seen").any():
-        print("\n--- Chế độ người quen (40 buổi test) ---")
+        print("\n--- Official Test Seen (40 recordings) ---")
         print(
             combined[combined["eval_mode"] == "official_test_seen"][cols_show]
             .sort_values("test/wbmae")
@@ -305,9 +305,9 @@ def run_t10(features_file: Path, out_dir: Path, smooth_span: int = 6):
             .to_string(index=False)
         )
 
-    print(f"\n-> Bảng tổng hợp T10       : {out_csv}")
-    print(f"-> Chi tiết 5 fold T10     : {folds_csv}")
-    print(f"-> Dự đoán OOF (vẽ biểu đồ): {oof_csv}")
+    print(f"\n-> T10 summary scores   : {out_csv}")
+    print(f"-> T10 5-fold details   : {folds_csv}")
+    print(f"-> T10 OOF predictions  : {oof_csv}")
 
     # Lưu CSV & vẽ biểu đồ Top 15 đặc trưng quan trọng nhất (trung bình qua 5 fold CV)
     if cv_lgbm_importances:
@@ -322,16 +322,17 @@ def run_t10(features_file: Path, out_dir: Path, smooth_span: int = 6):
         imp_df.to_csv(imp_csv, index=False)
 
         top15 = imp_df.head(15).iloc[::-1]
-        plt.figure(figsize=(9, 5.5))
+        plt.figure(figsize=(9.2, 5.6))
         plt.barh(top15["feature"], top15["importance_mean"], xerr=top15["importance_std"], capsize=3)
-        plt.title("Top 15 đặc trưng quan trọng nhất (LightGBM - W-bMAE, Mean ± Std 5-Fold)")
-        plt.xlabel("Mức độ quan trọng trung bình (Split count)")
+        plt.title("Top 15 Most Important Features (LightGBM — W-bMAE, 5-Fold Mean ± Std)")
+        plt.xlabel("Mean Feature Importance (Split Count)")
+        plt.grid(axis="x", linestyle="--", alpha=0.35)
         plt.tight_layout()
         fig_path = out_dir / "t10_feature_importance.png"
-        plt.savefig(fig_path, dpi=150)
+        plt.savefig(fig_path, dpi=180)
         plt.close()
-        print(f"-> Bảng độ quan trọng      : {imp_csv}")
-        print(f"-> Biểu đồ đặc trưng       : {fig_path}")
+        print(f"-> Feature importance   : {imp_csv}")
+        print(f"-> Feature plot         : {fig_path}")
 
 
 if __name__ == "__main__":

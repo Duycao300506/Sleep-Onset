@@ -183,8 +183,8 @@ def plot_model_comparison(leaderboard_df: pd.DataFrame, out_path: Path) -> Path:
     ax_all.barh(y_all, vals_all, color=colors_all, height=0.62, edgecolor="#1e293b", linewidth=0.5)
     ax_all.set_yticks(y_all)
     ax_all.set_yticklabels(labels_all, fontsize=9)
-    ax_all.set_xlabel("5-Fold Unseen W-bMAE (giây, thấp hơn là tốt hơn)")
-    ax_all.set_title("(a) Toàn cảnh tiến trình T8 → T12", fontsize=11, fontweight="bold")
+    ax_all.set_xlabel("5-Fold Unseen W-bMAE (s, lower is better)")
+    ax_all.set_title("(a) Full Progression: T8 -> T12", fontsize=11, fontweight="bold")
     ax_all.set_xlim(0, max(float(np.max(vals_all)), 1.0) * 1.20)
     ax_all.grid(axis="x", linestyle="--", alpha=0.35)
     for idx, val in enumerate(vals_all):
@@ -223,7 +223,7 @@ def plot_model_comparison(leaderboard_df: pd.DataFrame, out_path: Path) -> Path:
             edgecolor="#9a3412",
             linewidth=0.5,
             alpha=0.9,
-            label="Official Test Seen (40 buổi)",
+            label="Official Test Seen (40 recordings)",
         )
 
     # Đường tham chiếu mốc hằng số tối ưu OptConst_WbMAE
@@ -235,14 +235,14 @@ def plot_model_comparison(leaderboard_df: pd.DataFrame, out_path: Path) -> Path:
             color="#dc2626",
             linestyle="--",
             linewidth=1.3,
-            label=f"Mốc sàn hằng số ({floor_val:.2f}s)",
+            label=f"Optimal Constant Floor ({floor_val:.2f}s)",
         )
 
     x_max = max(np.nanmax(u_vals + u_stds), np.nanmax(s_vals) if np.any(has_seen) else 0.0)
     ax_zoom.set_yticks(y_z)
     ax_zoom.set_yticklabels(z_labels, fontsize=9)
-    ax_zoom.set_xlabel("W-bMAE (giây, thấp hơn là tốt hơn)")
-    ax_zoom.set_title("(b) So sánh chi tiết các mô hình (Unseen vs. Seen)", fontsize=11, fontweight="bold")
+    ax_zoom.set_xlabel("W-bMAE (s, lower is better)")
+    ax_zoom.set_title("(b) Detailed Comparison (Unseen vs. Seen)", fontsize=11, fontweight="bold")
     ax_zoom.set_xlim(0, x_max * 1.24)
     ax_zoom.grid(axis="x", linestyle="--", alpha=0.35)
     ax_zoom.legend(loc="lower right", fontsize=8.5, framealpha=0.92)
@@ -254,7 +254,7 @@ def plot_model_comparison(leaderboard_df: pd.DataFrame, out_path: Path) -> Path:
             ax_zoom.text(sv + x_max * 0.015, idx - h / 2, f"{sv:.2f}", va="center", fontsize=8.2, color="#9a3412")
 
     fig.suptitle(
-        "So sánh hiệu năng dự đoán thời điểm vào giấc ngủ N2 (Thước đo W-bMAE 10/5/3/1)",
+        "Sleep Onset Prediction Model Comparison (W-bMAE 10/5/3/1)",
         fontsize=12.5,
         fontweight="bold",
     )
@@ -430,7 +430,7 @@ def plot_oof_countdown_curves(
 
         ax.axhspan(0, 40, color="#ef4444", alpha=0.08)
         ax.axhspan(40, 90, color="#f97316", alpha=0.06)
-        ax.plot(t_arr, y_true, color="#0f172a", linewidth=2.3, label="Thực tế (y_true)")
+        ax.plot(t_arr, y_true, color="#0f172a", linewidth=2.3, label="Ground Truth (y_true)")
 
         title_scores = []
         for model_name, ls, lw in active_models:
@@ -457,8 +457,8 @@ def plot_oof_countdown_curves(
         n2_est = float(t_arr[-1] + y_true[-1]) if len(t_arr) else 0.0
         score_str = f" | {', '.join(title_scores)}" if title_scores else ""
         ax.set_title(f"{rid} (N2 ≈ {n2_est:.0f}s){score_str}", fontsize=10, fontweight="bold")
-        ax.set_xlabel("Thời gian đã nằm (giây)")
-        ax.set_ylabel("Thời gian còn lại tới N2 (giây)")
+        ax.set_xlabel("Elapsed Time (s)")
+        ax.set_ylabel("Remaining Time to N2 (s)")
         ax.set_ylim(-15, Config.TARGET_CAP_SEC + 25)
         ax.grid(True, linestyle="--", alpha=0.35)
         ax.legend(loc="upper right", fontsize=8, framealpha=0.9)
@@ -467,7 +467,7 @@ def plot_oof_countdown_curves(
         extra_ax.axis("off")
 
     fig.suptitle(
-        "Đường cong dự đoán thời gian còn lại tới N2 (OOF — 5-Fold Unseen Sleepers)",
+        "Predicted vs. True Time-to-N2 Countdown Curves (OOF — 5-Fold Unseen Sleepers)",
         fontsize=12.5,
         fontweight="bold",
     )
@@ -568,8 +568,8 @@ def plot_bin_mae_analysis(bin_df: pd.DataFrame, out_path: Path) -> Path:
 
     ax_bins.set_xticks(x)
     ax_bins.set_xticklabels(BIN_LABELS, fontsize=9)
-    ax_bins.set_ylabel("MAE trung bình theo bản ghi (giây)")
-    ax_bins.set_title("(a) Sai số MAE theo từng vùng thời gian tới N2", fontsize=11, fontweight="bold")
+    ax_bins.set_ylabel("Mean Recording-Level MAE (s)")
+    ax_bins.set_title("(a) MAE Across Target Time-to-N2 Bins", fontsize=11, fontweight="bold")
     ax_bins.set_ylim(0, ax_bins.get_ylim()[1] * 1.14)
     ax_bins.grid(axis="y", linestyle="--", alpha=0.35)
     ax_bins.legend(loc="upper left", fontsize=8, framealpha=0.92)
@@ -610,8 +610,8 @@ def plot_bin_mae_analysis(bin_df: pd.DataFrame, out_path: Path) -> Path:
     max_left = max(float(np.max(left)), 1.0)
     ax_contrib.set_yticks(y_pos)
     ax_contrib.set_yticklabels(df["display_name"].tolist(), fontsize=9)
-    ax_contrib.set_xlabel("Đóng góp có trọng số vào W-bMAE (giây)")
-    ax_contrib.set_title("(b) Phân rã đóng góp của từng bin vào W-bMAE", fontsize=11, fontweight="bold")
+    ax_contrib.set_xlabel("Weighted Contribution to W-bMAE (s)")
+    ax_contrib.set_title("(b) Weighted Bin Contribution Breakdown", fontsize=11, fontweight="bold")
     ax_contrib.set_xlim(0, max_left * 1.28)
     ax_contrib.grid(axis="x", linestyle="--", alpha=0.35)
     ax_contrib.legend(loc="lower right", fontsize=8, framealpha=0.92)
@@ -619,7 +619,7 @@ def plot_bin_mae_analysis(bin_df: pd.DataFrame, out_path: Path) -> Path:
         ax_contrib.text(left[m_idx] + max_left * 0.015, m_idx, f"W-bMAE={tot:.2f}s", va="center", fontsize=8.3)
 
     fig.suptitle(
-        "Phân tích lỗi chi tiết theo 4 bin trọng số W-bMAE (OOF 5-Fold Unseen)",
+        "Error Analysis Across the 4 W-bMAE Target Bins (OOF — 5-Fold Unseen)",
         fontsize=12.5,
         fontweight="bold",
     )
@@ -838,14 +838,14 @@ def plot_ensemble_blend(ens_result: dict, out_path: Path) -> Path:
         color="#0891b2",
         linestyle="--",
         linewidth=1.2,
-        label=f"Chỉ T12 (α=1.0): {ens_result['t12_wbmae']:.2f}s",
+        label=f"T12 Only (α=1.0): {ens_result['t12_wbmae']:.2f}s",
     )
     ax.axhline(
         ens_result["lgbm_wbmae"],
         color="#ea580c",
         linestyle=":",
         linewidth=1.3,
-        label=f"Chỉ LightGBM (α=0.0): {ens_result['lgbm_wbmae']:.2f}s",
+        label=f"LightGBM Only (α=0.0): {ens_result['lgbm_wbmae']:.2f}s",
     )
     ax.scatter(
         [ens_result["best_alpha_global"]],
@@ -854,17 +854,46 @@ def plot_ensemble_blend(ens_result: dict, out_path: Path) -> Path:
         s=90,
         zorder=5,
         label=(
-            f"Tối ưu α={ens_result['best_alpha_global']:.2f}: {ens_result['best_wbmae_global']:.2f}s "
+            f"Optimal α={ens_result['best_alpha_global']:.2f}: {ens_result['best_wbmae_global']:.2f}s "
             f"(Nested CV: {ens_result['nested_wbmae']:.2f} ± {ens_result['nested_std']:.2f}s)"
         ),
     )
 
-    ax.set_xlabel("Trọng số α dành cho T12 CNN+CausalGRU (1 − α cho LightGBM)")
-    ax.set_ylabel("5-Fold Unseen W-bMAE (giây)")
-    ax.set_title("Thử nghiệm Ensemble OOF: T12 CNN+CausalGRU + LightGBM", fontsize=11.5, fontweight="bold")
+    ax.set_xlabel("Weight α on T12 CNN+CausalGRU (1 − α on LightGBM)")
+    ax.set_ylabel("5-Fold Unseen W-bMAE (s)")
+    ax.set_title("OOF Ensemble Blending: T12 CNN+CausalGRU + LightGBM", fontsize=11.5, fontweight="bold")
     ax.set_xlim(-0.03, 1.03)
     ax.grid(True, linestyle="--", alpha=0.35)
     ax.legend(loc="upper right", fontsize=8.5, framealpha=0.92)
+    fig.tight_layout()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=180)
+    plt.close(fig)
+    return out_path
+
+
+def plot_feature_importance(imp_csv: Path, out_path: Path, top_k: int = 15) -> Path:
+    """Vẽ lại biểu đồ Top-K đặc trưng quan trọng (LightGBM) hoàn toàn bằng tiếng Anh từ CSV."""
+    imp_df = pd.read_csv(imp_csv).sort_values("importance_mean", ascending=False)
+    top = imp_df.head(top_k).iloc[::-1]
+
+    fig, ax = plt.subplots(figsize=(9.2, 5.6))
+    ax.barh(
+        top["feature"],
+        top["importance_mean"],
+        xerr=top["importance_std"] if "importance_std" in top.columns else None,
+        capsize=3,
+        color="#2563eb",
+        edgecolor="#1e3a8a",
+        linewidth=0.5,
+    )
+    ax.set_title(
+        f"Top {len(top)} Most Important Features (LightGBM — W-bMAE, 5-Fold Mean ± Std)",
+        fontsize=11.5,
+        fontweight="bold",
+    )
+    ax.set_xlabel("Mean Feature Importance (Split Count)")
+    ax.grid(axis="x", linestyle="--", alpha=0.35)
     fig.tight_layout()
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path, dpi=180)
@@ -912,6 +941,11 @@ def run_all_reports(
     )
     fig1_path = plot_model_comparison(leaderboard_df, out_dir / "fig1_model_comparison.png")
 
+    fig_imp_path: Path | None = None
+    imp_csv = reports_dir / "t10_feature_importance.csv"
+    if imp_csv.is_file():
+        fig_imp_path = plot_feature_importance(imp_csv, out_dir / "t10_feature_importance.png")
+
     fig2_path: Path | None = None
     fig3_path: Path | None = None
     bin_df: pd.DataFrame | None = None
@@ -937,43 +971,45 @@ def run_all_reports(
         "test/pearsonr",
     ]
     cols_show = [c for c in cols_show if c in leaderboard_df.columns]
-    print("\n================ BẢNG XẾP HẠNG TỔNG HỢP (5-FOLD UNSEEN) ================")
+    print("\n================ FINAL LEADERBOARD (5-FOLD UNSEEN) ================")
     unseen_view = leaderboard_df[leaderboard_df["eval_mode"] == "5fold_group_cv_unseen"][cols_show]
     print(unseen_view.round(2).to_string(index=False))
 
     seen_view = leaderboard_df[leaderboard_df["eval_mode"] == "official_test_seen"][cols_show]
     if not seen_view.empty:
-        print("\n================ OFFICIAL TEST SEEN (40 BUỔI) ================")
+        print("\n================ OFFICIAL TEST SEEN (40 RECORDINGS) ================")
         print(seen_view.round(2).to_string(index=False))
 
     if bin_df is not None:
-        print("\n================ PHÂN TÍCH MAE THEO 4 BIN (OOF UNSEEN) ================")
+        print("\n================ 4-BIN MAE ANALYSIS (OOF UNSEEN) ================")
         bin_show = ["display_name", "wbmae", "bin_0_40_mae", "bin_40_90_mae", "bin_90_300_mae", "bin_300_600_mae"]
         print(bin_df[bin_show].round(2).to_string(index=False))
 
     if ens_result is not None:
         mean_a = float(np.mean(ens_result["nested_alphas"]))
-        print("\n================ THỬ NGHIỆM ENSEMBLE (T12 + LIGHTGBM) ================")
+        print("\n================ ENSEMBLE EXPERIMENT (T12 + LIGHTGBM) ================")
         print(
-            f"T12 đơn lẻ: {ens_result['t12_wbmae']:.2f}s | "
-            f"LightGBM đơn lẻ: {ens_result['lgbm_wbmae']:.2f}s | "
-            f"Ensemble Nested 5-Fold (ᾱ={mean_a:.2f}): "
+            f"T12 solo: {ens_result['t12_wbmae']:.2f}s | "
+            f"LightGBM solo: {ens_result['lgbm_wbmae']:.2f}s | "
+            f"Nested 5-Fold Ensemble (mean alpha={mean_a:.2f}): "
             f"{ens_result['nested_wbmae']:.2f} ± {ens_result['nested_std']:.2f}s "
-            f"(Δ vs T12: {ens_result['delta_vs_t12']:+.2f}s)"
+            f"(Delta vs T12: {ens_result['delta_vs_t12']:+.2f}s)"
         )
 
-    print(f"\n-> Bảng xếp hạng : {out_dir / 'final_leaderboard.csv'}")
-    print(f"-> Biểu đồ 1     : {fig1_path}")
+    print(f"\n-> Leaderboard CSV     : {out_dir / 'final_leaderboard.csv'}")
+    print(f"-> Figure 1 (Compare)  : {fig1_path}")
+    if fig_imp_path is not None:
+        print(f"-> Feature Importance  : {fig_imp_path}")
     if fig2_path is not None:
-        print(f"-> Biểu đồ 2     : {fig2_path}")
-        print(f"-> Biểu đồ 3     : {fig3_path}")
-        print(f"-> Bảng theo bin : {out_dir / 'bin_mae_summary.csv'}")
+        print(f"-> Figure 2 (Curves)   : {fig2_path}")
+        print(f"-> Figure 3 (Bin MAE)  : {fig3_path}")
+        print(f"-> Bin MAE CSV         : {out_dir / 'bin_mae_summary.csv'}")
     else:
         print(
-            "-> Lưu ý: Chưa thấy file `*_oof_predictions.csv` trong reports/ nên bỏ qua Biểu đồ 2 & 3."
+            "-> Note: No `*_oof_predictions.csv` found in reports_dir; skipped Figures 2 & 3."
         )
     if fig4_path is not None:
-        print(f"-> Biểu đồ 4     : {fig4_path}")
+        print(f"-> Figure 4 (Ensemble) : {fig4_path}")
 
     return {
         "leaderboard": leaderboard_df,
@@ -983,12 +1019,13 @@ def run_all_reports(
         "fig2": fig2_path,
         "fig3": fig3_path,
         "fig4": fig4_path,
+        "fig_importance": fig_imp_path,
     }
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Tổng hợp bảng kết quả & vẽ biểu đồ báo cáo Sleep Onset Prediction."
+        description="Aggregate leaderboards and generate English report figures for Sleep Onset Prediction."
     )
     parser.add_argument("--reports_dir", type=Path, default=Path("reports"))
     parser.add_argument("--out_dir", type=Path, default=None)
@@ -996,19 +1033,19 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--labels_csv",
         type=Path,
         default=None,
-        help="Tùy chọn: đường dẫn `data/processed/labels.csv` để đồng bộ fold cho Nested CV Ensemble.",
+        help="Optional path to `data/processed/labels.csv` to align folds for Nested CV Ensemble.",
     )
     parser.add_argument(
         "--t12_eeg_oof",
         type=Path,
         default=None,
-        help="Tùy chọn: đường dẫn OOF của bản T12 --no_aux (mặc định tự tìm ở outputs/t12_no_aux/).",
+        help="Optional path to T12 --no_aux OOF CSV (auto-discovered in outputs/t12_no_aux/ by default).",
     )
     parser.add_argument(
         "--rec_ids",
         nargs="+",
         default=None,
-        help="Tùy chọn: chỉ định tối đa 4 rec_id để vẽ Biểu đồ 2 (vd. sub-002_ses-001).",
+        help="Optional list of up to 4 rec_ids to plot in Figure 2 (e.g., sub-002_ses-001).",
     )
     args = parser.parse_args(argv)
     run_all_reports(

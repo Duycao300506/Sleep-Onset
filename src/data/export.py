@@ -88,7 +88,7 @@ def main(argv=None) -> None:
     (out / "windows").mkdir(parents=True, exist_ok=True)
     labels = assign_folds(build_labels(args.bids))
     rows = labels.to_dict("records")[: args.limit]
-    print(f"{len(rows)} bản ghi, {labels.participant_id.nunique()} người -> {out}")
+    print(f"{len(rows)} recordings, {labels.participant_id.nunique()} participants -> {out}")
 
     t0 = time.time()
     stats = Parallel(n_jobs=args.jobs, verbose=5)(
@@ -117,8 +117,8 @@ def main(argv=None) -> None:
         qc.n_windows_saved.values == labels.set_index("rec_id").loc[qc.rec_id, "n_windows"].values
     ).all()
     print(
-        f"Xong {len(qc)} bản ghi trong {time.time() - t0:.0f}s | "
-        f"{qc.n_windows_saved.sum()} cửa sổ | cửa sổ xấu {np.average(qc.frac_bad, weights=qc.n_windows_saved):.1%} | "
+        f"Done {len(qc)} recordings in {time.time() - t0:.0f}s | "
+        f"{qc.n_windows_saved.sum()} windows | bad windows {np.average(qc.frac_bad, weights=qc.n_windows_saved):.1%} | "
         f"NaN {qc.nonfinite.sum()}"
     )
 

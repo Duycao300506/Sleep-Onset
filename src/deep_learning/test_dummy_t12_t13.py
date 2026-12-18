@@ -36,11 +36,11 @@ def main() -> None:
     sampler = build_weighted_sampler(weights.mean(dim=1), num_samples=4)
     sampled_idx = list(sampler)
 
-    print("TEST DỮ LIỆU GIẢ THÀNH CÔNG!")
-    print("Shape dự đoán:", preds.shape)
-    print("Trọng số mẫu 1:", weights[0].tolist())
+    print("SYNTHETIC DATA TEST PASSED!")
+    print("Predictions shape:", preds.shape)
+    print("Sample 1 weights:", weights[0].tolist())
     print("Loss:", round(loss.item(), 4))
-    print("Chỉ số lấy mẫu:", sampled_idx)
+    print("Sampled indices:", sampled_idx)
 
 
 if __name__ == "__main__":

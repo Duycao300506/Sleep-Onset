@@ -125,12 +125,13 @@ python -m src.deep_learning.train --processed_dir data/processed --epochs 25 --b
 ```bash
 python -m src.eval.plot_results --reports_dir reports --labels_csv data/processed/labels.csv
 ```
-Đầu ra trong `reports/`:
+Đầu ra trong `reports/` *(toàn bộ nhãn/tiêu đề trên biểu đồ và đầu ra terminal đều bằng tiếng Anh)*:
 - `final_leaderboard.csv` — Bảng xếp hạng tổng hợp tất cả mô hình.
 - `fig1_model_comparison.png` — Bar chart so sánh W-bMAE toàn cảnh & phóng to `0–70s` (Unseen ± Std vs. Seen).
 - `fig2_oof_countdown_curves.png` — Đường cong *Predicted vs. True time-to-N2* trên 4 buổi ngủ tiêu biểu.
 - `fig3_bin_mae_analysis.png` & `bin_mae_summary.csv` — Phân tích MAE và đóng góp trọng số theo 4 bin `10/5/3/1`.
 - `fig4_ensemble_blend.png` & `ensemble_oof_scores.csv` — Kiểm chứng Nested 5-Fold CV pha trộn `T12 + LightGBM`.
+- `t10_feature_importance.png` — Tự động vẽ lại biểu đồ Top 15 đặc trưng LightGBM bằng tiếng Anh từ `t10_feature_importance.csv`.
 
 ### Bước 5 — Đóng gói trọng số & chạy Demo Streaming thời gian thực (`submission.py`)
 ```bash

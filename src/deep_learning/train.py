@@ -202,7 +202,7 @@ def main() -> None:
 
     set_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"=== Huấn luyện {variant_name} trên thiết bị: {device} ===")
+    print(f"=== Training {variant_name} on device: {device} ===")
 
     processed_dir = Path(args.processed_dir)
     save_dir = Path(args.save_dir)
@@ -225,12 +225,12 @@ def main() -> None:
     _ = get_folds_from_column(train_df, fold_col="fold", group_col="participant_id", verify=True)
     folds = sorted(train_df["fold"].unique().tolist())
     print(
-        f"Tổng bản ghi: {len(labels_df)} | Train CV: {len(train_df)} ({len(folds)} fold) | "
+        f"Total recordings: {len(labels_df)} | Train CV: {len(train_df)} ({len(folds)} folds) | "
         f"Official Test: {len(test_df)}"
     )
 
     all_rec_ids = labels_df["rec_id"].tolist()
-    print(f"Đang nạp WindowStore cho {len(all_rec_ids)} bản ghi...")
+    print(f"Loading WindowStore for {len(all_rec_ids)} recordings...")
     store = WindowStore(processed_dir, all_rec_ids, preload=True)
 
     oof_true: dict[str, np.ndarray] = {}
@@ -246,7 +246,7 @@ def main() -> None:
         torch.cuda.reset_peak_memory_stats(device)
 
     for fold in folds:
-        print(f"\n--- BẮT ĐẦU FOLD {fold} / {folds[-1]} ---")
+        print(f"\n--- START FOLD {fold} / {folds[-1]} ---")
         set_seed(args.seed + fold)
 
         train_ids = train_df[train_df["fold"] != fold]["rec_id"].tolist()
@@ -326,7 +326,7 @@ def main() -> None:
             else:
                 no_improve += 1
                 if args.patience > 0 and no_improve >= args.patience:
-                    print(f"Early stopping tại epoch {epoch} (không cải thiện {no_improve} epoch).")
+                    print(f"Early stopping at epoch {epoch} (no improvement for {no_improve} epochs).")
                     break
 
         fold_time_s = time.perf_counter() - t_fold
@@ -360,7 +360,7 @@ def main() -> None:
 
         oof_true.update(yt_fold)
         oof_pred.update(yp_fold)
-        print(f"--> Fold {fold} hoàn tất. Best Val W-bMAE: {best_score:.2f}")
+        print(f"--> Fold {fold} complete. Best Val W-bMAE: {best_score:.2f}")
 
     total_cv_time_s = time.perf_counter() - t_cv_start
     peak_gpu_mb = (
@@ -481,12 +481,12 @@ def main() -> None:
         "test/rmse",
     ]
     print("\n========================================")
-    print(f"KẾT QUẢ {variant_name} (W-bMAE, càng THẤP càng tốt)")
+    print(f"RESULTS: {variant_name} (W-bMAE, lower is better)")
     print("========================================")
     print(scores_df[cols_show].round(2).to_string(index=False))
-    print(f"\n-> Bảng tổng hợp 24 cột : {scores_csv}")
-    print(f"-> Chi tiết 5 fold      : {folds_csv}")
-    print(f"-> Dự đoán OOF          : {oof_csv}")
+    print(f"\n-> Summary scores (24 cols) : {scores_csv}")
+    print(f"-> 5-fold details           : {folds_csv}")
+    print(f"-> OOF predictions          : {oof_csv}")
 
 
 if __name__ == "__main__":

@@ -98,6 +98,8 @@ def test_real_reports_leaderboard_and_fig1(tmp_path: Path):
     res = run_all_reports(reports_dir=repo_reports, out_dir=tmp_path)
     assert (tmp_path / "final_leaderboard.csv").is_file()
     assert res["fig1"].is_file() and res["fig1"].stat().st_size > 0
+    assert res["fig_importance"] is not None and res["fig_importance"].is_file()
+    assert res["fig_importance"].stat().st_size > 0
 
 
 def test_full_oof_pipeline_bin_analysis_and_nested_ensemble(tmp_path: Path):

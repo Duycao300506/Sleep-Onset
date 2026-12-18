@@ -204,11 +204,11 @@ def run_t8(windows: pd.DataFrame, out_dir: Path):
     split_counts = windows.groupby("recording_id")["split"].first().value_counts().to_dict()
 
     print(
-        f"Tổng số cửa sổ: {len(windows)} | "
-        f"Tổng số buổi đo: {n_recordings} | "
-        f"Số người: {n_participants}"
+        f"Total windows: {len(windows)} | "
+        f"Total recordings: {n_recordings} | "
+        f"Participants: {n_participants}"
     )
-    print("Phân bố split (theo buổi đo):", split_counts)
+    print("Split distribution (recordings):", split_counts)
 
     train_win = windows[windows["split"] == "train"].reset_index(drop=True)
     test_win = windows[windows["split"] == "test"].reset_index(drop=True)
@@ -308,10 +308,10 @@ def run_t8(windows: pd.DataFrame, out_dir: Path):
         "test/mae",
         "test/rmse",
     ]
-    print("\n=== KẾT QUẢ ĐIỂM SÀN T8 (W-bMAE, càng THẤP càng tốt) ===")
+    print("\n=== T8 DUMMY BASELINE RESULTS (W-bMAE, lower is better) ===")
     print(res_df[cols_show].round(2).to_string(index=False))
-    print(f"\n-> Bảng tổng hợp 22+ cột : {out_summary}")
-    print(f"-> Chi tiết 5 fold       : {out_folds}")
+    print(f"\n-> Summary scores (24 cols) : {out_summary}")
+    print(f"-> 5-fold details           : {out_folds}")
 
 
 def main():

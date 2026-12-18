@@ -194,7 +194,7 @@ def run_t9(data_dir: Path, out_file: Path, apply_filter: bool = True):
     all_dfs = []
     skipped = 0
 
-    for row in tqdm(sessions.itertuples(index=False), total=len(sessions), desc="Trích xuất T9"):
+    for row in tqdm(sessions.itertuples(index=False), total=len(sessions), desc="Extracting T9"):
         sub_id = row.participant_id
         ses_id = str(row.session_id)
         vhdr = data_dir / sub_id / ses_id / "eeg" / f"{sub_id}_{ses_id}_task-sleeponset_eeg.vhdr"
@@ -217,7 +217,7 @@ def run_t9(data_dir: Path, out_file: Path, apply_filter: bool = True):
         all_dfs.append(df_rec)
 
     if not all_dfs:
-        raise RuntimeError(f"Không trích xuất được buổi ngủ nào từ: {data_dir}")
+        raise RuntimeError(f"No recordings extracted from: {data_dir}")
 
     full_df = pd.concat(all_dfs, ignore_index=True)
     full_df.replace([np.inf, -np.inf], np.nan, inplace=True)
@@ -226,12 +226,12 @@ def run_t9(data_dir: Path, out_file: Path, apply_filter: bool = True):
     meta_cols = {"participant_id", "recording_id", "split", "n2_onset", "y"}
     n_feats = len([c for c in full_df.columns if c not in meta_cols])
     print(
-        f"\nHOÀN THÀNH T9! Đã trích xuất {len(full_df):,} cửa sổ 5s từ "
-        f"{len(all_dfs)} buổi ngủ (bỏ qua {skipped})."
+        f"\nT9 COMPLETE! Extracted {len(full_df):,} 5s windows from "
+        f"{len(all_dfs)} recordings (skipped {skipped})."
     )
-    print(f"Số đặc trưng (gồm elapsed_time): {n_feats}")
-    print(f"Số giá trị NaN còn lại        : {int(full_df.isna().sum().sum())}")
-    print(f"Đã lưu bảng đặc trưng tại     : {out_file}")
+    print(f"Feature count (incl. elapsed_time): {n_feats}")
+    print(f"Remaining NaN values              : {int(full_df.isna().sum().sum())}")
+    print(f"Saved feature table to            : {out_file}")
 
 
 if __name__ == "__main__":

@@ -453,12 +453,12 @@ def _load_bids_recording_for_demo(
 def _sleep_status_label(pred_s: float) -> str:
     """Nhãn trạng thái thân thiện theo 4 bin W-bMAE."""
     if pred_s < 40.0:
-        return "RẤT GẦN N2 (<40s)"
+        return "VERY CLOSE TO N2 (<40s)"
     if pred_s < 90.0:
-        return "Sắp vào N2 (40-90s)"
+        return "Approaching N2 (40-90s)"
     if pred_s < 300.0:
-        return "Đang buồn ngủ (90-300s)"
-    return "Còn tỉnh (>300s)"
+        return "Drowsy (90-300s)"
+    return "Awake (>300s)"
 
 
 def _save_demo_plot(
@@ -497,31 +497,31 @@ def _save_demo_plot(
                 t_end,
                 color="#94a3b8",
                 alpha=0.25,
-                label="Cửa sổ QC xấu" if first_bad else None,
+                label="QC-Flagged Bad Window" if first_bad else None,
             )
             first_bad = False
 
     if y_true is not None:
-        ax.plot(elapsed_arr, y_true, color="#0f172a", linewidth=2.2, label="Thực tế (True Time-to-N2)")
+        ax.plot(elapsed_arr, y_true, color="#0f172a", linewidth=2.2, label="Ground Truth (Time-to-N2)")
     ax.plot(
         elapsed_arr,
         y_pred,
         color="#2563eb",
         linewidth=2.0,
         linestyle="-",
-        label=f"Dự đoán Streaming T12 ({n_models}-fold ensemble)",
+        label=f"Streaming Prediction — T12 ({n_models}-fold ensemble)",
     )
 
-    title_parts = [f"Demo Streaming Đếm Ngược Tới N2 — {rec_id}"]
+    title_parts = [f"Real-Time Streaming Sleep Onset Countdown — {rec_id}"]
     if trim_start_s > 0:
-        title_parts.append(f"(cắt {trim_start_s:.0f}s đầu kiểu Sealed)")
+        title_parts.append(f"(first {trim_start_s:.0f}s trimmed — Sealed)")
     if wbmae is not None and np.isfinite(wbmae):
         title_parts.append(f"| W-bMAE = {wbmae:.2f}s")
-    title_parts.append(f"| {mean_ms:.1f} ms/cửa sổ")
+    title_parts.append(f"| {mean_ms:.1f} ms/window")
 
     ax.set_title(" ".join(title_parts), fontsize=11.5, fontweight="bold")
-    ax.set_xlabel("Thời gian đã quan sát kể từ lúc nhận tín hiệu (giây)")
-    ax.set_ylabel("Thời gian còn lại tới giấc ngủ N2 (giây)")
+    ax.set_xlabel("Elapsed Observation Time (s)")
+    ax.set_ylabel("Remaining Time to N2 Sleep Onset (s)")
     ax.set_ylim(-15, Config.TARGET_CAP_SEC + 25)
     ax.grid(True, linestyle="--", alpha=0.35)
     ax.legend(loc="upper right", fontsize=8.5, framealpha=0.92)
@@ -551,7 +551,7 @@ def run_demo(
     )
     n_win = len(windows_raw)
     if n_win == 0:
-        raise ValueError("Bản ghi không đủ 1 cửa sổ 5 giây (640 mẫu).")
+        raise ValueError("Recording is shorter than one 5-second window (640 samples).")
 
     elapsed_arr = np.arange(1, n_win + 1, dtype=np.float64) * float(Config.WINDOW_SEC)
     if n2_onset is not None:
@@ -569,23 +569,23 @@ def run_demo(
     bad_flags = np.zeros(n_win, dtype=bool)
     latencies_ms = np.zeros(n_win, dtype=np.float64)
 
-    print("=" * 88)
+    print("=" * 92)
     print(
-        f"DEMO STREAMING SLEEP-ONSET | Bản ghi: {rec_id} | "
-        f"Mô hình: {submission.n_models}-fold T12 ({'aux' if submission.use_aux else 'EEG-only'})"
+        f"SLEEP-ONSET STREAMING DEMO | Recording: {rec_id} | "
+        f"Model: {submission.n_models}-fold T12 ({'aux' if submission.use_aux else 'EEG-only'})"
     )
     if n2_onset is not None:
         print(
-            f"Số cửa sổ: {n_win} ({n_win * Config.WINDOW_SEC}s) | "
-            f"N2 onset thật: {n2_onset:.0f}s | Cắt đầu: {trim_win * Config.WINDOW_SEC}s"
+            f"Windows: {n_win} ({n_win * Config.WINDOW_SEC}s) | "
+            f"True N2 onset: {n2_onset:.0f}s | Trimmed start: {trim_win * Config.WINDOW_SEC}s"
         )
-    print("=" * 88)
+    print("=" * 92)
     header = (
         f"{'Win':>4} | {'Elapsed':>8} | {'True(s)':>8} | {'Pred(s)':>8} | "
-        f"{'Err(s)':>7} | {'QC':>4} | {'Latency':>8} | Trạng thái"
+        f"{'Err(s)':>7} | {'QC':>4} | {'Latency':>8} | Status"
     )
     print(header)
-    print("-" * 88)
+    print("-" * 92)
 
     for idx in range(n_win):
         win_tensor = torch.from_numpy(windows_raw[idx]).unsqueeze(0)  # (1, 4, 640) µV thô
@@ -620,11 +620,11 @@ def run_demo(
     mean_ms = float(np.mean(latencies_ms))
     p95_ms = float(np.percentile(latencies_ms, 95))
 
-    print("=" * 88)
+    print("=" * 92)
     summary_parts = [
-        f"Hoàn tất {n_win} cửa sổ",
-        f"QC xấu: {int(bad_flags.sum())}/{n_win} ({100.0 * bad_flags.mean():.1f}%)",
-        f"Tốc độ TB: {mean_ms:.2f} ms/cửa sổ (p95: {p95_ms:.2f} ms)",
+        f"Completed {n_win} windows",
+        f"QC bad: {int(bad_flags.sum())}/{n_win} ({100.0 * bad_flags.mean():.1f}%)",
+        f"Mean latency: {mean_ms:.2f} ms/window (p95: {p95_ms:.2f} ms)",
     ]
     if wbmae is not None:
         summary_parts.insert(1, f"W-bMAE: {wbmae:.2f}s")
@@ -644,7 +644,7 @@ def run_demo(
             n_models=submission.n_models,
             trim_start_s=float(trim_win * Config.WINDOW_SEC),
         )
-        print(f"-> Biểu đồ đếm ngược đã lưu tại: {saved_plot}")
+        print(f"-> Countdown plot saved to: {saved_plot}")
 
     return {
         "rec_id": rec_id,
@@ -660,105 +660,105 @@ def run_demo(
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Track 03 Sleep Onset Submission — đóng gói weights & chạy Demo streaming."
+        description="Track 03 Sleep Onset Submission — bundle weights & run streaming demo."
     )
     parser.add_argument(
         "--checkpoints",
         type=Path,
         default=DEFAULT_CHECKPOINT_DIR,
-        help="Thư mục chứa t12_fold*_best.pt hoặc đường dẫn 1 file .pt (mặc định: checkpoints).",
+        help="Directory containing t12_fold*_best.pt or path to a single .pt file (default: checkpoints).",
     )
     parser.add_argument(
         "--bundle",
         action="store_true",
-        help="Gộp các checkpoint fold thành 1 file trọng số duy nhất rồi thoát.",
+        help="Bundle fold checkpoints into a single weights file and exit.",
     )
     parser.add_argument(
         "--bundle_out",
         type=Path,
         default=DEFAULT_CHECKPOINT_DIR / DEFAULT_BUNDLE_NAME,
-        help="Đường dẫn xuất file trọng số gộp khi dùng --bundle.",
+        help="Output path for the bundled weights file when using --bundle.",
     )
     parser.add_argument(
         "--demo",
         action="store_true",
-        help="Chạy demo suy luận streaming từng cửa sổ 5 giây trên 1 bản ghi mẫu.",
+        help="Run a 5-second streaming inference demo on a sample recording.",
     )
     parser.add_argument(
         "--bids_dir",
         type=Path,
         default=None,
-        help="Thư mục BIDS nm000287 chứa sub-001..sub-203.",
+        help="Path to BIDS nm000287 root directory containing sub-001..sub-203.",
     )
     parser.add_argument(
         "--rec_id",
         type=str,
         default=None,
-        help="Mã bản ghi trong BIDS (vd. sub-002_ses-001). Bỏ trống sẽ tự chọn 1 bản ghi tập test.",
+        help="Recording ID in BIDS (e.g., sub-002_ses-001). Defaults to a sample test recording.",
     )
     parser.add_argument(
         "--vhdr",
         type=Path,
         default=None,
-        help="Đọc trực tiếp 1 file BrainVision .vhdr thay vì quét cả thư mục BIDS.",
+        help="Load a single BrainVision .vhdr file directly instead of scanning a BIDS directory.",
     )
     parser.add_argument(
         "--n2_onset",
         type=float,
         default=None,
-        help="Tùy chọn mốc N2 thật (giây) khi dùng --vhdr hoặc --synthetic.",
+        help="Optional ground-truth N2 onset (seconds) when using --vhdr or --synthetic.",
     )
     parser.add_argument(
         "--synthetic",
         action="store_true",
-        help="Chạy demo trên dữ liệu EEG giả lập (không cần dataset BIDS).",
+        help="Run demo on synthetic EEG data (no BIDS dataset required).",
     )
     parser.add_argument(
         "--trim_start_s",
         type=float,
         default=0.0,
-        help="Bỏ N giây đầu của bản ghi để mô phỏng tập Sealed (vd. 120).",
+        help="Drop the first N seconds of the recording to simulate the Sealed split (e.g., 120).",
     )
     parser.add_argument(
         "--delay",
         type=float,
         default=0.0,
-        help="Độ trễ (giây) giữa các cửa sổ khi in demo trực tiếp (vd. 0.05 để dễ quan sát).",
+        help="Delay in seconds between printed windows during live demo (e.g., 0.03).",
     )
     parser.add_argument(
         "--step",
         type=int,
         default=1,
-        help="In terminal mỗi N cửa sổ (mặc định 1 = in mọi cửa sổ 5 giây).",
+        help="Print every N windows to terminal (default: 1 = every 5s window).",
     )
     parser.add_argument(
         "--out_plot",
         type=Path,
         default=None,
-        help="Đường dẫn lưu biểu đồ PNG (mặc định: reports/demo_countdown_<rec_id>.png).",
+        help="Output PNG plot path (default: reports/demo_countdown_<rec_id>.png).",
     )
     parser.add_argument(
         "--no_plot",
         action="store_true",
-        help="Không xuất ảnh PNG khi chạy demo.",
+        help="Disable saving PNG plot during demo.",
     )
     parser.add_argument(
         "--allow_random_init",
         action="store_true",
-        help="Cho phép khởi tạo trọng số ngẫu nhiên nếu chưa có checkpoint (chỉ dùng test/dry-run).",
+        help="Allow random weight initialization when checkpoints are absent (dry-run/testing only).",
     )
     parser.add_argument(
         "--device",
         type=str,
         default=None,
-        help="Thiết bị chạy suy luận ('cpu' hoặc 'cuda'; mặc định tự chọn).",
+        help="Inference device ('cpu' or 'cuda'; auto-detected by default).",
     )
     args = parser.parse_args(argv)
 
     if args.bundle:
         out_file = bundle_checkpoints(args.checkpoints, args.bundle_out)
         size_mb = out_file.stat().st_size / (1024**2)
-        print(f"Đã đóng gói ensemble checkpoint thành công -> {out_file} ({size_mb:.2f} MB)")
+        print(f"Successfully bundled ensemble checkpoints -> {out_file} ({size_mb:.2f} MB)")
         if not args.demo:
             return
 
@@ -772,10 +772,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     if not args.demo and args.bids_dir is None and args.vhdr is None and not args.synthetic:
         n_params = sum(p.numel() for p in submission.parameters())
         print(
-            f"SleepOnsetSubmission sẵn sàng | {submission.n_models} model | "
-            f"aux_dim={submission.aux_dim} | tổng tham số: {n_params:,} | device: {device}"
+            f"SleepOnsetSubmission ready | {submission.n_models} models | "
+            f"aux_dim={submission.aux_dim} | total params: {n_params:,} | device: {device}"
         )
-        print("Mẹo: thêm --demo --bids_dir <thư_mục_nm000287> hoặc --demo --synthetic để chạy mô phỏng.")
+        print("Tip: pass --demo --bids_dir <nm000287_dir> or --demo --synthetic to run simulation.")
         return
 
     if args.synthetic:
@@ -787,7 +787,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     else:
         bids_dir = args.bids_dir or Path(Config.LOCAL_DATA_DIR)
         x_uv, n2_onset, rec_id, split = _load_bids_recording_for_demo(bids_dir, rec_id=args.rec_id)
-        print(f"Đã chọn bản ghi {rec_id} (split={split}) từ {bids_dir}")
+        print(f"Selected recording {rec_id} (split={split}) from {bids_dir}")
 
     out_plot = None if args.no_plot else (args.out_plot or Path("reports") / f"demo_countdown_{rec_id}.png")
     run_demo(
