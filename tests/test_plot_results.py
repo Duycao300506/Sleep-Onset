@@ -24,7 +24,7 @@ def _write_synthetic_oof_suite(reports_dir: Path) -> None:
     t12_rows = []
 
     for p_idx in range(1, 11):
-        pid = f"sub-{p_idx:03d}"
+        pid = f"synth-{p_idx:03d}"
         rid = f"{pid}_ses-001"
         n_win = 15 + p_idx * 10  # trải đều qua đủ 4 bin [0-40), [40-90), [90-300), [300-600]
         n2_onset = float(n_win * Config.WINDOW_SEC)

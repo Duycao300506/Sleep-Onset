@@ -320,7 +320,7 @@ def load_oof_predictions(
     eeg_candidates = [
         t12_eeg_oof,
         reports_dir / "t12_eeg_only_oof_predictions.csv",
-        ROOT_DIR / "outputs" / "t12_no_aux" / "t12_oof_predictions.csv",
+        reports_dir.resolve().parent / "outputs" / "t12_no_aux" / "t12_oof_predictions.csv",
     ]
     for cand in eeg_candidates:
         if cand is not None and Path(cand).is_file():
