@@ -1,5 +1,4 @@
 import numpy as np
-import torch
 from scipy.stats import pearsonr
 
 from configs import Config
@@ -98,12 +97,3 @@ def compute_full_scores(
         "seed": int(seed),
         "eval_mode": eval_mode,
     }
-
-
-def weighted_l1_loss(preds, targets):
-    """Hàm Loss Weighted L1 bám sát trọng số 10/5/3/1 của W-bMAE cho nhóm Deep Learning."""
-    weights = torch.ones_like(targets)
-    weights = torch.where((targets >= 90.0) & (targets < 300.0), torch.tensor(3.0, device=targets.device), weights)
-    weights = torch.where((targets >= 40.0) & (targets < 90.0), torch.tensor(5.0, device=targets.device), weights)
-    weights = torch.where((targets >= 0.0) & (targets < 40.0), torch.tensor(10.0, device=targets.device), weights)
-    return torch.mean(weights * torch.abs(preds - targets))

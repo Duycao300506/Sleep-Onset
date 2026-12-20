@@ -65,3 +65,43 @@ def build_weighted_sampler(
         num_samples=num_samples,
         replacement=True,
     )
+
+
+def record_sampling_weights(
+    n2_onsets: np.ndarray | list[float],
+    window_sec: float = Config.WINDOW_SEC,
+    max_len: int | None = None,
+    power: float = 1.0,
+) -> np.ndarray:
+    """Trọng số lấy mẫu cho từng BẢN GHI (đơn vị train của GRU là cả chuỗi, không phải cửa sổ).
+
+    Với mỗi bản ghi, dựng nhãn y theo đúng công thức của export.py rồi lấy trung bình trọng số
+    10/5/3/1 của các cửa sổ (chỉ tính ``max_len`` cửa sổ cuối nếu có, khớp với cách Dataset cắt
+    chuỗi lúc train). Bản ghi ngắn / có nhiều cửa sổ gần N2 sẽ nặng hơn và được bốc nhiều hơn.
+    ``power`` > 1 làm sự chênh lệch giữa các bản ghi rõ hơn.
+    """
+    out = []
+    for n2 in np.asarray(n2_onsets, dtype=np.float64):
+        n_win = int(np.floor(n2 / window_sec + 1e-9))
+        if n_win < 1:
+            out.append(1.0)
+            continue
+        y = np.clip(n2 - (np.arange(n_win) + 1) * window_sec, 0.0, Config.TARGET_CAP_SEC)
+        if max_len:
+            y = y[-max_len:]
+        out.append(float(compute_sample_weights(y).mean()))
+    return np.power(np.asarray(out, dtype=np.float64), power)
+
+
+def build_record_sampler(
+    record_weights: np.ndarray | list[float],
+    num_samples: int | None = None,
+    seed: int | None = None,
+) -> WeightedRandomSampler:
+    """WeightedRandomSampler theo bản ghi (có hoàn lại). Dùng với DataLoader(shuffle=False)."""
+    w = torch.as_tensor(np.asarray(record_weights, dtype=np.float64))
+    w = torch.nan_to_num(w, nan=1.0, posinf=1.0, neginf=1.0).clamp(min=1e-6)
+    gen = None if seed is None else torch.Generator().manual_seed(int(seed))
+    return WeightedRandomSampler(
+        weights=w, num_samples=num_samples or len(w), replacement=True, generator=gen
+    )

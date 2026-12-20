@@ -174,6 +174,21 @@ python -m src.deep_learning.train --processed_dir data/processed --epochs 25 --b
 python -m src.deep_learning.train --processed_dir data/processed --epochs 25 --batch_size 8 --no_aux --save_dir checkpoints/t12_no_aux --out_dir outputs/t12_no_aux
 ```
 
+### Bước 3b — T13: Ablation Weighted L1 Loss & Sampling
+```bash
+# Mỗi cấu hình một --tag riêng; ghi vào thư mục riêng để không lẫn vào leaderboard chính
+python -m src.deep_learning.train --processed_dir data/processed --epochs 25 --batch_size 8 --tag l1_none   --loss l1 --weight_mode none   --save_dir checkpoints/t13 --out_dir reports/t13_ablation
+python -m src.deep_learning.train --processed_dir data/processed --epochs 25 --batch_size 8 --tag l1_fixed  --loss l1 --weight_mode fixed  --save_dir checkpoints/t13 --out_dir reports/t13_ablation
+python -m src.deep_learning.train --processed_dir data/processed --epochs 25 --batch_size 8 --tag l1_metric --loss l1 --weight_mode metric --save_dir checkpoints/t13 --out_dir reports/t13_ablation
+python -m src.deep_learning.train --processed_dir data/processed --epochs 25 --batch_size 8 --tag l1_fixed_sampler --loss l1 --weight_mode fixed --sampler record --sampler_power 2 --save_dir checkpoints/t13 --out_dir reports/t13_ablation
+
+# Chép cấu hình tham chiếu (Smooth L1 + metric) vào cùng thư mục rồi tổng hợp
+cp reports/t12_cnn_gru_scores.csv reports/t12_oof_predictions.csv reports/t13_ablation/
+python -m src.deep_learning.summarize_t13 --reports reports/t13_ablation
+```
+Cờ T13: `--loss {smooth_l1,l1}`, `--weight_mode {metric,fixed,none}`, `--sampler {none,record}`,
+`--sampler_power`, `--max_len`, `--tag`.
+
 ### Bước 4 — Tổng hợp bảng xếp hạng, biểu đồ báo cáo & thử Ensemble OOF
 ```bash
 python -m src.eval.plot_results --reports_dir reports --labels_csv data/processed/labels.csv

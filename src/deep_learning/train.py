@@ -28,6 +28,11 @@ from torch.utils.data import DataLoader
 from configs import Config
 from src.data.dataset import SleepSequenceDataset, WindowStore, collate_sequences
 from src.deep_learning.t12_cnn_gru import CNNCausalGRU
+from src.deep_learning.t13_sampling import (
+    build_record_sampler,
+    compute_sample_weights,
+    record_sampling_weights,
+)
 from src.eval.cv import get_folds_from_column
 from src.eval.wbmae import compute_dataset_wbmae, compute_full_scores
 
@@ -47,6 +52,27 @@ def build_aux_tensor(batch: dict, device: torch.device) -> torch.Tensor:
     return torch.stack([elapsed_norm, bad_flag], dim=-1)
 
 
+def build_point_weights(
+    batch: dict, device: torch.device, weight_mode: str = "metric"
+) -> torch.Tensor:
+    """Trọng số từng cửa sổ (B, L). Mọi chế độ đều chuẩn hoá tổng = 1 trên mỗi bản ghi.
+
+    - ``metric``: trọng số W-bMAE chính thức do Dataset tính (mỗi bin có mặt được cân bằng).
+    - ``fixed``:  trọng số cố định 10/5/3/1 theo bin của từng cửa sổ (T13 theo đề bài).
+    - ``none``:   L1 không trọng số (mốc đối chứng cho ablation).
+    """
+    if weight_mode == "metric":
+        return batch["w"].to(device)
+    mask_f = batch["mask"].to(device).float()
+    if weight_mode == "none":
+        base = mask_f
+    elif weight_mode == "fixed":
+        base = compute_sample_weights(batch["y"].to(device)) * mask_f
+    else:
+        raise ValueError(f"weight_mode không hợp lệ: {weight_mode!r}")
+    return base / base.sum(dim=1, keepdim=True).clamp(min=1e-8)
+
+
 def train_one_epoch(
     model: CNNCausalGRU,
     dataloader: DataLoader,
@@ -56,6 +82,7 @@ def train_one_epoch(
     smooth_beta: float = 5.0,
     grad_clip: float = Config.GRAD_CLIP,
     chunk_size: int = 512,
+    weight_mode: str = "metric",
 ) -> float:
     """Huấn luyện 1 epoch, trả về loss trung bình theo số bản ghi (sequence)."""
     model.train()
@@ -65,7 +92,7 @@ def train_one_epoch(
     for batch in dataloader:
         x = batch["x"].to(device)
         y = batch["y"].to(device)
-        w = batch["w"].to(device)
+        w = build_point_weights(batch, device, weight_mode)
         mask = batch["mask"].to(device)
         aux = build_aux_tensor(batch, device) if use_aux else None
 
@@ -184,6 +211,31 @@ def main() -> None:
     parser.add_argument("--gru_layers", type=int, default=1)
     parser.add_argument("--dropout", type=float, default=0.2)
     parser.add_argument("--smooth_beta", type=float, default=5.0)
+    parser.add_argument(
+        "--loss",
+        choices=["smooth_l1", "l1"],
+        default="smooth_l1",
+        help="l1 = Weighted L1 thuần (đặt smooth_beta=0); smooth_l1 = Smooth L1 (beta=--smooth_beta).",
+    )
+    parser.add_argument(
+        "--weight_mode",
+        choices=["metric", "fixed", "none"],
+        default="metric",
+        help="metric: trọng số W-bMAE chính thức; fixed: 10/5/3/1 theo bin; none: không trọng số.",
+    )
+    parser.add_argument(
+        "--sampler",
+        choices=["none", "record"],
+        default="none",
+        help="record: WeightedRandomSampler theo bản ghi (trọng số 10/5/3/1 trung bình).",
+    )
+    parser.add_argument("--sampler_power", type=float, default=1.0)
+    parser.add_argument(
+        "--max_len", type=int, default=240, help="Số cửa sổ cuối giữ lại khi train."
+    )
+    parser.add_argument(
+        "--tag", type=str, default="", help="Hậu tố tên file để không ghi đè kết quả."
+    )
     parser.add_argument("--warmup_epochs", type=int, default=2)
     parser.add_argument("--patience", type=int, default=7)
     parser.add_argument("--chunk_size", type=int, default=512)
@@ -196,9 +248,18 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    if args.loss == "l1":
+        args.smooth_beta = 0.0
     use_aux = not args.no_aux
     aux_dim = 2 if use_aux else 0
     variant_name = "T12_CNNCausalGRU_aux" if use_aux else "T12_CNNCausalGRU_EEG_only"
+    if args.tag:
+        variant_name = f"{variant_name}__{args.tag}"
+    prefix = f"t12_{args.tag}" if args.tag else "t12"
+    loss_name = (
+        f"{{'name': 'WbMAE_{args.loss}', 'beta': {args.smooth_beta}, "
+        f"'weights': '{args.weight_mode}', 'sampler': '{args.sampler}'}}"
+    )
 
     set_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -253,16 +314,32 @@ def main() -> None:
         val_ids = train_df[train_df["fold"] == fold]["rec_id"].tolist()
 
         train_ds = SleepSequenceDataset(
-            processed_dir, train_ids, train=True, store=store, seed=args.seed + fold
+            processed_dir,
+            train_ids,
+            train=True,
+            store=store,
+            seed=args.seed + fold,
+            max_len=args.max_len,
         )
         val_ds = SleepSequenceDataset(
             processed_dir, val_ids, train=False, store=store, seed=args.seed + fold
         )
 
+        if args.sampler == "record":
+            n2_by_rec = train_df.set_index("rec_id")["n2_onset"]
+            rec_w = record_sampling_weights(
+                n2_by_rec.loc[train_ds.rec_ids].to_numpy(),
+                max_len=args.max_len,
+                power=args.sampler_power,
+            )
+            sampler = build_record_sampler(rec_w, seed=args.seed + fold)
+        else:
+            sampler = None
         train_loader = DataLoader(
             train_ds,
             batch_size=args.batch_size,
-            shuffle=True,
+            shuffle=sampler is None,
+            sampler=sampler,
             collate_fn=collate_sequences,
             num_workers=args.num_workers,
         )
@@ -292,7 +369,7 @@ def main() -> None:
 
         best_val_wbmae = float("inf")
         no_improve = 0
-        best_model_path = save_dir / f"t12_fold{fold}_best.pt"
+        best_model_path = save_dir / f"{prefix}_fold{fold}_best.pt"
         t_fold = time.perf_counter()
 
         for epoch in range(1, args.epochs + 1):
@@ -305,6 +382,7 @@ def main() -> None:
                 smooth_beta=args.smooth_beta,
                 grad_clip=Config.GRAD_CLIP,
                 chunk_size=args.chunk_size,
+                weight_mode=args.weight_mode,
             )
             val_wbmae, _, _ = evaluate(
                 model, val_loader, device, use_aux=use_aux, chunk_size=args.chunk_size
@@ -345,7 +423,7 @@ def main() -> None:
             yp_fold,
             brain_model_name="dl_t12_cnn_gru",
             model_variant=variant_name,
-            loss_name=f"{{'name': 'WbMAE_SmoothL1', 'beta': {args.smooth_beta}}}",
+            loss_name=loss_name,
             n_total_params=total_params,
             n_trainable_params=trainable_params,
             training_time_s=fold_time_s,
@@ -375,7 +453,7 @@ def main() -> None:
         oof_pred,
         brain_model_name="dl_t12_cnn_gru",
         model_variant=variant_name,
-        loss_name=f"{{'name': 'WbMAE_SmoothL1', 'beta': {args.smooth_beta}}}",
+        loss_name=loss_name,
         n_total_params=total_params,
         n_trainable_params=trainable_params,
         training_time_s=total_cv_time_s,
@@ -430,7 +508,7 @@ def main() -> None:
             test_pred_ens,
             brain_model_name="dl_t12_cnn_gru",
             model_variant=variant_name,
-            loss_name=f"{{'name': 'WbMAE_SmoothL1', 'beta': {args.smooth_beta}}}",
+            loss_name=loss_name,
             n_total_params=total_params,
             n_trainable_params=trainable_params,
             training_time_s=total_cv_time_s,
@@ -463,9 +541,10 @@ def main() -> None:
             )
     oof_df = pd.DataFrame(oof_records)
 
-    scores_csv = out_dir / "t12_cnn_gru_scores.csv"
-    folds_csv = out_dir / "t12_cnn_gru_folds.csv"
-    oof_csv = out_dir / "t12_oof_predictions.csv"
+    stem = f"t12_{args.tag}" if args.tag else "t12_cnn_gru"
+    scores_csv = out_dir / f"{stem}_scores.csv"
+    folds_csv = out_dir / f"{stem}_folds.csv"
+    oof_csv = out_dir / f"{prefix}_oof_predictions.csv"
     scores_df.to_csv(scores_csv, index=False)
     folds_df.to_csv(folds_csv, index=False)
     oof_df.to_csv(oof_csv, index=False)
